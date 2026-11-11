@@ -1510,3 +1510,9 @@ fn pane_move_tab_destination_position_is_optional_snake_case() {
         .get("position")
         .is_none());
 }
+
+#[test]
+fn read_choices_cover_every_api_value() {
+    crate::cli::projection::assert_choices_cover_api_enum(READ_SOURCES);
+    crate::cli::projection::assert_choices_cover_api_enum(READ_FORMATS);
+}
