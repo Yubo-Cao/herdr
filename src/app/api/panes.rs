@@ -6,8 +6,8 @@ use crate::api::schema::{
     PaneDirection, PaneEdgesParams, PaneEdgesResult, PaneFocusDirectionParams,
     PaneFocusDirectionReason, PaneFocusDirectionResult, PaneInfo, PaneInputSetParams,
     PaneLayoutPane, PaneLayoutParams, PaneLayoutRect, PaneLayoutSnapshot, PaneLayoutSplit,
-    PaneListParams, PaneMoveDestination, PaneMoveParams, PaneMoveReason, PaneMoveResult,
-    PaneNeighborParams, PaneNeighborResult, PaneProcessInfo, PaneProcessInfoParams,
+    PaneListParams, PaneMoveDestination, PaneMoveParams, PaneMovePosition, PaneMoveReason,
+    PaneMoveResult, PaneNeighborParams, PaneNeighborResult, PaneProcessInfo, PaneProcessInfoParams,
     PaneProcessInfoProcess, PaneReadParams, PaneReadResult, PaneReleaseAgentParams,
     PaneRenameParams, PaneReportAgentParams, PaneReportAgentSessionParams,
     PaneReportMetadataParams, PaneResizeParams, PaneResizeReason, PaneResizeResult,
@@ -1011,11 +1011,46 @@ impl App {
                 target_pane_id,
                 split,
                 ratio,
+                position,
             } => {
                 let Some((target_ws_idx, target_tab_idx)) = self.parse_tab_id(&tab_id) else {
                     return encode_error(id, "tab_not_found", format!("tab {tab_id} not found"));
                 };
+                let before = position == Some(PaneMovePosition::Before);
                 if source_ws_idx == target_ws_idx && source_tab_idx == target_tab_idx {
+                    let same_tab_target = match target_pane_id.as_deref() {
+                        Some(raw) => match self.resolve_move_target_pane(
+                            raw,
+                            target_ws_idx,
+                            target_tab_idx,
+                            &tab_id,
+                        ) {
+                            Ok(target) if target != source_pane_id => Some(target),
+                            Ok(_) => None,
+                            Err(message) => {
+                                return encode_error(id, "target_pane_not_found", message);
+                            }
+                        },
+                        None => None,
+                    };
+                    if let Some(target) = same_tab_target {
+                        return self.move_pane_within_tab(
+                            id,
+                            SameTabPaneMove {
+                                ws_idx: source_ws_idx,
+                                tab_idx: source_tab_idx,
+                                pane_id: source_pane_id,
+                                target_pane_id: target,
+                                direction: split_direction_to_layout(split),
+                                ratio: ratio.unwrap_or(0.5),
+                                before,
+                                focus,
+                            },
+                            previous_pane_id,
+                            previous_workspace_id,
+                            previous_tab_id,
+                        );
+                    }
                     let Some(layout) = self.pane_layout_snapshot(source_ws_idx, source_tab_idx)
                     else {
                         return encode_error(
@@ -1072,25 +1107,17 @@ impl App {
                     );
                 }
                 let target_pane_id = match target_pane_id {
-                    Some(raw) => {
-                        let Some((pane_ws_idx, pane_id)) = self.parse_pane_id(&raw) else {
-                            return encode_error(
-                                id,
-                                "target_pane_not_found",
-                                format!("target pane {raw} not found"),
-                            );
-                        };
-                        let pane_tab_idx =
-                            self.state.workspaces[pane_ws_idx].find_tab_index_for_pane(pane_id);
-                        if pane_ws_idx != target_ws_idx || pane_tab_idx != Some(target_tab_idx) {
-                            return encode_error(
-                                id,
-                                "target_pane_not_found",
-                                format!("target pane {raw} is not in tab {tab_id}"),
-                            );
+                    Some(raw) => match self.resolve_move_target_pane(
+                        &raw,
+                        target_ws_idx,
+                        target_tab_idx,
+                        &tab_id,
+                    ) {
+                        Ok(pane_id) => pane_id,
+                        Err(message) => {
+                            return encode_error(id, "target_pane_not_found", message);
                         }
-                        pane_id
-                    }
+                    },
                     None => self.state.workspaces[target_ws_idx].tabs[target_tab_idx]
                         .layout
                         .focused(),
@@ -1103,6 +1130,7 @@ impl App {
                     target_pane_id,
                     split,
                     ratio: ratio.unwrap_or(0.5),
+                    before,
                     cross_workspace: source_ws_idx != target_ws_idx,
                 }
             }
@@ -1195,6 +1223,7 @@ impl App {
                 target_pane_id,
                 split,
                 ratio,
+                before,
                 cross_workspace: _,
             } => {
                 let Some((target_ws_idx, target_tab_idx)) = self.parse_tab_id(&tab_id) else {
@@ -1209,6 +1238,7 @@ impl App {
                         moved,
                         direction,
                         ratio,
+                        before,
                         focus,
                     ) {
                     Ok(pane_id) => pane_id,
@@ -1362,6 +1392,112 @@ impl App {
             self.emit_layout_updated_snapshot(source_layout);
         }
         self.emit_layout_updated_snapshot((*move_result.target_layout).clone());
+
+        encode_success(id, ResponseResult::PaneMove { move_result })
+    }
+
+    /// Resolve an explicit `target_pane_id` for an existing-tab move and
+    /// require it to live in the destination tab.
+    fn resolve_move_target_pane(
+        &self,
+        raw: &str,
+        tab_ws_idx: usize,
+        tab_idx: usize,
+        tab_id: &str,
+    ) -> Result<PaneId, String> {
+        let Some((pane_ws_idx, pane_id)) = self.parse_pane_id(raw) else {
+            return Err(format!("target pane {raw} not found"));
+        };
+        let pane_tab_idx = self.state.workspaces[pane_ws_idx].find_tab_index_for_pane(pane_id);
+        if pane_ws_idx != tab_ws_idx || pane_tab_idx != Some(tab_idx) {
+            return Err(format!("target pane {raw} is not in tab {tab_id}"));
+        }
+        Ok(pane_id)
+    }
+
+    /// Rearrange a pane next to another pane of its own tab. The pane keeps
+    /// its identity and runtime; only the split tree changes. Zoomed tabs are
+    /// rejected by the caller before reaching this point.
+    fn move_pane_within_tab(
+        &mut self,
+        id: String,
+        request: SameTabPaneMove,
+        previous_pane_id: String,
+        previous_workspace_id: String,
+        previous_tab_id: String,
+    ) -> String {
+        let SameTabPaneMove {
+            ws_idx,
+            tab_idx,
+            pane_id,
+            target_pane_id,
+            direction,
+            ratio,
+            before,
+            focus,
+        } = request;
+        let previous_focus = self.state.current_pane_focus_target();
+        let Some(tab) = self
+            .state
+            .workspaces
+            .get_mut(ws_idx)
+            .and_then(|ws| ws.tabs.get_mut(tab_idx))
+        else {
+            return encode_error(id, "tab_not_found", "source tab not found");
+        };
+        if !tab
+            .layout
+            .move_pane_near(pane_id, target_pane_id, direction, ratio, before)
+        {
+            return encode_error(id, "pane_move_failed", "pane could not be moved");
+        }
+        if focus {
+            tab.layout.focus_pane(pane_id);
+        }
+        if focus || self.state.active.is_none() {
+            self.state.switch_workspace_tab(ws_idx, tab_idx);
+            self.state
+                .record_pane_focus_change(previous_focus, ws_idx, pane_id);
+            self.state.mode = crate::app::Mode::Terminal;
+        }
+        self.state.mark_session_dirty();
+        self.schedule_session_save();
+
+        let Some(pane) = self.pane_info(ws_idx, pane_id) else {
+            return encode_error(id, "pane_move_failed", "moved pane is unavailable");
+        };
+        let Some(layout) = self.pane_layout_snapshot(ws_idx, tab_idx) else {
+            return encode_error(id, "pane_layout_unavailable", "pane layout unavailable");
+        };
+        let move_result = PaneMoveResult {
+            changed: true,
+            reason: None,
+            previous_pane_id: previous_pane_id.clone(),
+            previous_workspace_id: previous_workspace_id.clone(),
+            previous_tab_id: previous_tab_id.clone(),
+            pane: Box::new(pane.clone()),
+            source_layout: Some(Box::new(layout.clone())),
+            target_layout: Box::new(layout.clone()),
+            created_workspace: None,
+            created_tab: None,
+            closed_workspace_id: None,
+            closed_tab_id: None,
+            focused_pane_id: layout.focused_pane_id.clone(),
+        };
+        self.emit_event(EventEnvelope {
+            event: EventKind::PaneMoved,
+            data: EventData::PaneMoved {
+                previous_pane_id,
+                previous_workspace_id,
+                previous_tab_id,
+                pane: Box::new(pane),
+                created_workspace: None,
+                created_tab: None,
+                closed_workspace_id: None,
+                closed_tab_id: None,
+            },
+        });
+        self.emit_layout_updated_snapshot(layout);
 
         encode_success(id, ResponseResult::PaneMove { move_result })
     }
@@ -2226,6 +2362,7 @@ enum ResolvedPaneMoveDestination {
         target_pane_id: PaneId,
         split: crate::api::schema::SplitDirection,
         ratio: f32,
+        before: bool,
         cross_workspace: bool,
     },
     NewTab {
@@ -2236,6 +2373,17 @@ enum ResolvedPaneMoveDestination {
         label: Option<String>,
         tab_label: Option<String>,
     },
+}
+
+struct SameTabPaneMove {
+    ws_idx: usize,
+    tab_idx: usize,
+    pane_id: PaneId,
+    target_pane_id: PaneId,
+    direction: ratatui::layout::Direction,
+    ratio: f32,
+    before: bool,
+    focus: bool,
 }
 
 struct PaneMoveRecoveryContext {
@@ -3358,6 +3506,7 @@ mod tests {
                     target_pane_id: Some(target_public),
                     split: SplitDirection::Right,
                     ratio: Some(0.25),
+                    position: None,
                 },
                 focus: true,
             },
@@ -3415,6 +3564,7 @@ mod tests {
                     target_pane_id: Some(target_pane_id),
                     split: SplitDirection::Down,
                     ratio: None,
+                    position: None,
                 },
                 focus: false,
             },
@@ -3475,6 +3625,7 @@ mod tests {
                     target_pane_id: Some(target_public),
                     split: SplitDirection::Right,
                     ratio: None,
+                    position: None,
                 },
                 focus: true,
             },
@@ -3727,6 +3878,7 @@ mod tests {
                     target_pane_id: None,
                     split: SplitDirection::Right,
                     ratio: None,
+                    position: None,
                 },
                 focus: true,
             },
@@ -3739,6 +3891,272 @@ mod tests {
         assert!(!move_result.changed);
         assert_eq!(move_result.reason, Some(PaneMoveReason::SameTab));
         assert_eq!(app.state.workspaces[0].tabs.len(), 1);
+    }
+
+    fn app_with_layout_area() -> App {
+        let mut app = app_with_linked_worktree();
+        app.state.view.terminal_area = ratatui::layout::Rect::new(0, 0, 100, 40);
+        app
+    }
+
+    fn same_tab_move(
+        app: &mut App,
+        pane: PaneId,
+        target: PaneId,
+        split: SplitDirection,
+        position: Option<PaneMovePosition>,
+        focus: bool,
+    ) -> PaneMoveResult {
+        let response = app.handle_pane_move(
+            "req".into(),
+            PaneMoveParams {
+                pane_id: app.public_pane_id(0, pane).unwrap(),
+                destination: PaneMoveDestination::Tab {
+                    tab_id: app.public_tab_id(0, 0).unwrap(),
+                    target_pane_id: Some(app.public_pane_id(0, target).unwrap()),
+                    split,
+                    ratio: None,
+                    position,
+                },
+                focus,
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::PaneMove { move_result } = success.result else {
+            panic!("expected pane move response");
+        };
+        move_result
+    }
+
+    fn layout_rect(layout: &PaneLayoutSnapshot, pane_id: &str) -> PaneLayoutRect {
+        layout
+            .panes
+            .iter()
+            .find(|pane| pane.pane_id == pane_id)
+            .map(|pane| pane.rect)
+            .expect("pane should be in layout")
+    }
+
+    #[test]
+    fn api_pane_move_same_tab_places_pane_on_each_side_of_target() {
+        // (split, position, label) for left / right / up / down of the target.
+        let cases = [
+            (
+                SplitDirection::Right,
+                Some(PaneMovePosition::Before),
+                "left",
+            ),
+            (SplitDirection::Right, None, "right"),
+            (SplitDirection::Down, Some(PaneMovePosition::Before), "up"),
+            (SplitDirection::Down, Some(PaneMovePosition::After), "down"),
+        ];
+        for (split, position, side) in cases {
+            let mut app = app_with_layout_area();
+            let moved = app.state.workspaces[0].tabs[0].root_pane;
+            // [moved | target], focus on target.
+            let target = app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+            seed_terminal_states(&mut app);
+            let terminal = app.state.workspaces[0].tabs[0]
+                .terminal_id(moved)
+                .unwrap()
+                .clone();
+            let moved_public = app.public_pane_id(0, moved).unwrap();
+            let target_public = app.public_pane_id(0, target).unwrap();
+            let tab_public = app.public_tab_id(0, 0).unwrap();
+            let events_before = app.event_hub.events_after(0).len();
+
+            let result = same_tab_move(&mut app, moved, target, split.clone(), position, true);
+
+            assert!(result.changed, "{side}");
+            assert_eq!(result.reason, None, "{side}");
+            assert_eq!(result.previous_pane_id, moved_public);
+            assert_eq!(result.previous_tab_id, tab_public);
+            assert_eq!(result.pane.pane_id, moved_public);
+            assert_eq!(result.pane.tab_id, tab_public);
+            assert_eq!(result.pane.terminal_id, terminal.to_string());
+            assert_eq!(result.closed_tab_id, None);
+            assert_eq!(result.created_tab, None);
+            assert_eq!(result.focused_pane_id, moved_public);
+            assert_eq!(
+                result.source_layout.as_deref(),
+                Some(&*result.target_layout)
+            );
+            let layout = &result.target_layout;
+            assert_eq!(layout.panes.len(), 2);
+            assert_eq!(layout.splits.len(), 1);
+            assert_eq!(layout.splits[0].direction, split);
+            assert_eq!(layout.splits[0].ratio, 0.5);
+            let m = layout_rect(layout, &moved_public);
+            let t = layout_rect(layout, &target_public);
+            // The moved pane gets half the area by default.
+            assert!(m.width > 0 && m.height > 0, "{side}: {m:?}");
+            assert_eq!(
+                u32::from(m.width) * u32::from(m.height),
+                u32::from(t.width) * u32::from(t.height),
+                "{side}"
+            );
+            match side {
+                "left" => assert!(m.x + m.width <= t.x && m.y == t.y, "{side}: {m:?} {t:?}"),
+                "right" => assert!(t.x + t.width <= m.x && m.y == t.y, "{side}: {m:?} {t:?}"),
+                "up" => assert!(m.y + m.height <= t.y && m.x == t.x, "{side}: {m:?} {t:?}"),
+                "down" => assert!(t.y + t.height <= m.y && m.x == t.x, "{side}: {m:?} {t:?}"),
+                _ => unreachable!(),
+            }
+            assert_eq!(app.state.workspaces[0].tabs.len(), 1);
+            assert_eq!(app.state.workspaces[0].tabs[0].layout.focused(), moved);
+            assert_eq!(
+                app.state.workspaces[0].tabs[0].terminal_id(moved),
+                Some(&terminal)
+            );
+
+            let envelopes = app.event_hub.events_after(0);
+            let events: Vec<_> = envelopes[events_before..]
+                .iter()
+                .map(|(_, envelope)| envelope.event)
+                .collect();
+            assert_eq!(
+                events,
+                vec![EventKind::PaneMoved, EventKind::LayoutUpdated],
+                "{side}"
+            );
+        }
+    }
+
+    #[test]
+    fn api_pane_move_same_tab_collapses_old_split_and_respects_no_focus() {
+        let mut app = app_with_layout_area();
+        let a = app.state.workspaces[0].tabs[0].root_pane;
+        let b = app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        // [a | [b / c]] with focus on c.
+        let c = app.state.workspaces[0].test_split(ratatui::layout::Direction::Vertical);
+        app.state.workspaces[0].tabs[0].layout.focus_pane(b);
+        seed_terminal_states(&mut app);
+        let a_public = app.public_pane_id(0, a).unwrap();
+        let b_public = app.public_pane_id(0, b).unwrap();
+        let c_public = app.public_pane_id(0, c).unwrap();
+        let before = app.pane_layout_snapshot(0, 0).unwrap();
+        let b_before = layout_rect(&before, &b_public);
+
+        let result = same_tab_move(
+            &mut app,
+            c,
+            a,
+            SplitDirection::Right,
+            Some(PaneMovePosition::Before),
+            false,
+        );
+
+        // [[c | a] | b]: b takes over its whole column.
+        assert!(result.changed);
+        assert_eq!(result.focused_pane_id, b_public);
+        assert_eq!(app.state.workspaces[0].tabs[0].layout.focused(), b);
+        assert_eq!(
+            app.state.workspaces[0].tabs[0].layout.pane_ids(),
+            vec![c, a, b]
+        );
+        let layout = &result.target_layout;
+        assert_eq!(layout.panes.len(), 3);
+        assert_eq!(layout.splits.len(), 2);
+        assert!(layout
+            .splits
+            .iter()
+            .all(|split| split.direction == SplitDirection::Right));
+        let a_rect = layout_rect(layout, &a_public);
+        let b_rect = layout_rect(layout, &b_public);
+        let c_rect = layout_rect(layout, &c_public);
+        assert_eq!(b_rect.x, b_before.x);
+        assert_eq!(b_rect.y, layout.area.y);
+        assert_eq!(b_rect.height, layout.area.height);
+        assert!(b_rect.height > b_before.height);
+        assert_eq!(c_rect.x, layout.area.x);
+        assert_eq!(c_rect.x + c_rect.width, a_rect.x);
+        assert_eq!(a_rect.height, layout.area.height);
+    }
+
+    #[test]
+    fn api_pane_move_same_tab_onto_itself_is_same_tab_noop() {
+        let mut app = app_with_layout_area();
+        let a = app.state.workspaces[0].tabs[0].root_pane;
+        app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        seed_terminal_states(&mut app);
+        let before = app.pane_layout_snapshot(0, 0).unwrap();
+        let events_before = app.event_hub.events_after(0).len();
+
+        let result = same_tab_move(
+            &mut app,
+            a,
+            a,
+            SplitDirection::Down,
+            Some(PaneMovePosition::Before),
+            true,
+        );
+
+        assert!(!result.changed);
+        assert_eq!(result.reason, Some(PaneMoveReason::SameTab));
+        assert_eq!(*result.target_layout, before);
+        assert_eq!(app.pane_layout_snapshot(0, 0).unwrap(), before);
+        assert_eq!(app.event_hub.events_after(0).len(), events_before);
+    }
+
+    #[test]
+    fn api_pane_move_same_tab_in_zoomed_tab_is_rejected() {
+        let mut app = app_with_layout_area();
+        let a = app.state.workspaces[0].tabs[0].root_pane;
+        let b = app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        app.state.workspaces[0].tabs[0].zoomed = true;
+        seed_terminal_states(&mut app);
+        let before = app.state.workspaces[0].tabs[0].layout.pane_ids();
+
+        let result = same_tab_move(&mut app, a, b, SplitDirection::Right, None, true);
+
+        assert!(!result.changed);
+        assert_eq!(result.reason, Some(PaneMoveReason::ZoomedTab));
+        assert_eq!(app.state.workspaces[0].tabs[0].layout.pane_ids(), before);
+    }
+
+    #[test]
+    fn api_pane_move_to_other_tab_with_position_before_lands_above_target() {
+        let mut app = app_with_layout_area();
+        let source = app.state.workspaces[0].tabs[0].root_pane;
+        let target_tab = app.state.workspaces[0].test_add_tab(Some("target"));
+        let target = app.state.workspaces[0].tabs[target_tab].root_pane;
+        seed_terminal_states(&mut app);
+        let source_public = app.public_pane_id(0, source).unwrap();
+        let target_public = app.public_pane_id(0, target).unwrap();
+        let target_tab_public = app.public_tab_id(0, target_tab).unwrap();
+
+        let response = app.handle_pane_move(
+            "req".into(),
+            PaneMoveParams {
+                pane_id: source_public.clone(),
+                destination: PaneMoveDestination::Tab {
+                    tab_id: target_tab_public,
+                    target_pane_id: Some(target_public.clone()),
+                    split: SplitDirection::Down,
+                    ratio: None,
+                    position: Some(PaneMovePosition::Before),
+                },
+                focus: true,
+            },
+        );
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::PaneMove { move_result } = success.result else {
+            panic!("expected pane move response");
+        };
+        assert!(move_result.changed);
+        let layout = &move_result.target_layout;
+        let moved_rect = layout_rect(layout, &move_result.pane.pane_id);
+        let target_rect = layout_rect(layout, &target_public);
+        assert_eq!(moved_rect.y, layout.area.y);
+        assert_eq!(moved_rect.y + moved_rect.height, target_rect.y);
+        assert_eq!(moved_rect.x, target_rect.x);
+        assert_eq!(layout.splits[0].ratio, 0.5);
+        assert_eq!(
+            app.state.workspaces[0].tabs[0].layout.pane_ids(),
+            vec![source, target]
+        );
+        assert_eq!(app.state.workspaces[0].tabs[0].layout.focused(), source);
     }
 
     #[test]
@@ -3763,6 +4181,7 @@ mod tests {
                     target_pane_id: Some(wrong_target),
                     split: SplitDirection::Right,
                     ratio: None,
+                    position: None,
                 },
                 focus: true,
             },
@@ -3800,6 +4219,7 @@ mod tests {
                     target_pane_id: Some(explicit_target_public),
                     split: SplitDirection::Right,
                     ratio: None,
+                    position: None,
                 },
                 focus: false,
             },
@@ -3876,6 +4296,7 @@ mod tests {
                     target_pane_id: Some(target_public),
                     split: SplitDirection::Right,
                     ratio: None,
+                    position: None,
                 },
                 focus: true,
             },

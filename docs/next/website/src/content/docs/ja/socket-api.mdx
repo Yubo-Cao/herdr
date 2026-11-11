@@ -213,15 +213,18 @@ macOS では、`pane.send_input`（`pane run` が使用）と `agent.start` は�
 
 入れ替えは同じタブ内に限られます。分割の形、分割比率、ペイン id、実行中のプロセスを保存します。レスポンスは `type: "pane_swap"` で、`changed`、任意の `reason`、`source_pane_id`、任意の `target_pane_id`、`focused_pane_id`、`layout` を含みます。reason の値は `no_neighbor`、`same_pane`、`not_found`、`cross_tab` です。タブがズームされている場合、入れ替えはズームを維持したまま隠れた全タブレイアウトを変更します。
 
-`pane.move` は、実行中のペインを別のタブ、新しいタブ、または新しいワークスペースに移動します:
+`pane.move` は、実行中のペインを別のタブ、新しいタブ、新しいワークスペース、または同じタブ内の別のペインの隣に移動します:
 
 ```json
 {"id":"req_move_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"tab","tab_id":"w1:t2","target_pane_id":"w1:p3","split":"right","ratio":0.5},"focus":true}}
+{"id":"req_move_same_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"tab","tab_id":"w1:t1","target_pane_id":"w1:p1","split":"down","position":"before"},"focus":true}}
 {"id":"req_move_new_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"new_tab","workspace_id":"w1","label":"logs"},"focus":true}}
 {"id":"req_move_new_workspace","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"new_workspace","label":"logs","tab_label":"main"},"focus":true}}
 ```
 
-既存タブへの移動には `split: "right" | "down"` が必要です。`target_pane_id` は任意で、デフォルトは移動先タブのフォーカス中ペインです。同じタブ内のレイアウト変更は引き続き `pane.swap` です。元のタブへの移動は `reason: "same_tab"` 付きで `changed: false` を返します。ズームされた移動元/移動先タブを含む移動は `reason: "zoomed_tab"` 付きで `changed: false` を返します。
+既存タブへの移動には `split: "right" | "down"` が必要です。`target_pane_id` は任意で、デフォルトは移動先タブのフォーカス中ペインです。`position` は `"after"`(デフォルト)または `"before"` です。`before` は `split: "right"` ではターゲットの左、`split: "down"` ではターゲットの上にペインを置きます。`ratio` は新しい分割の最初の子の割合で、デフォルトは `0.5` です。
+
+`tab_id` が元のタブで、`target_pane_id` がそのタブ内の別のペインを指す場合、ペインはその場で並べ替えられます。元の分割から外れて(その分割は畳まれます)、ターゲットの隣に挿入されます。レスポンス、`pane.moved` イベント、`layout.updated` イベントはタブ間の移動と同じ形で、`source_layout` は `target_layout` と同じです。`target_pane_id` なしで元のタブへ移動した場合、またはターゲットがペイン自身の場合は `reason: "same_tab"` 付きで `changed: false` を返します。ズームされた移動元/移動先タブを含む移動は `reason: "zoomed_tab"` 付きで `changed: false` を返します。分割の形を変えずに 2 つのペインを入れ替えるには引き続き `pane.swap` を使います。
 
 レスポンスは `type: "pane_move"` で、`changed`、任意の `reason`、`previous_pane_id`、`previous_workspace_id`、`previous_tab_id`、移動された `pane`、任意の `source_layout`、`target_layout`、任意の作成されたワークスペース/タブのレコード、任意の閉じられたワークスペース/タブの id、`focused_pane_id` を含みます。ワークスペースをまたぐ移動では、内部のペインとターミナルは生きたまま、移動先ワークスペースで新しい公開ペイン id が割り当てられます。購読者は `pane.moved` を購読できます。Herdr は移動されたターミナルプロセスについて偽のペインの close/create イベントを発行しません。
 

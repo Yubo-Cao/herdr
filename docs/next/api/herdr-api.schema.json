@@ -3008,7 +3008,19 @@
           "oneOf": [
             {
               "properties": {
+                "position": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/request/$defs/PaneMovePosition"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Which side of the target the moved pane lands on. `before` puts it\nleft of (`split: right`) or above (`split: down`) the target.\nDefaults to `after`."
+                },
                 "ratio": {
+                  "description": "First child's share of the new split.",
                   "format": "float",
                   "type": [
                     "number",
@@ -3107,6 +3119,13 @@
             "destination"
           ],
           "type": "object"
+        },
+        "PaneMovePosition": {
+          "enum": [
+            "before",
+            "after"
+          ],
+          "type": "string"
         },
         "PaneNeighborParams": {
           "properties": {

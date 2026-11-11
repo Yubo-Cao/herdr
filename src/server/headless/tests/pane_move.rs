@@ -140,6 +140,7 @@ async fn public_pane_move_focus_handles_source_removal_and_unchanged_server_targ
                 target_pane_id: None,
                 split: crate::api::schema::SplitDirection::Right,
                 ratio: None,
+                position: None,
             }
         };
         let target_before = server.default_shell_target();
@@ -206,6 +207,7 @@ async fn public_pane_move_without_effective_focus_preserves_client_views() {
                     target_pane_id: None,
                     split: crate::api::schema::SplitDirection::Right,
                     ratio: None,
+                    position: None,
                 },
                 focus: case != "no-focus",
             },

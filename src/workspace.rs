@@ -921,13 +921,14 @@ impl Workspace {
         moved: MovedPane,
         direction: Direction,
         ratio: f32,
+        before: bool,
         focus: bool,
     ) -> Result<PaneId, MovedPane> {
         let pane_id = moved.pane_id;
         let Some(tab) = self.tabs.get_mut(tab_idx) else {
             return Err(moved);
         };
-        tab.insert_existing_pane(target_pane_id, moved, direction, ratio, focus)?;
+        tab.insert_existing_pane(target_pane_id, moved, direction, ratio, before, focus)?;
         if !self.public_pane_numbers.contains_key(&pane_id) {
             self.register_new_pane_with_number(pane_id, self.next_public_pane_number);
         }
@@ -1562,6 +1563,7 @@ mod tests {
                 taken.moved,
                 Direction::Horizontal,
                 0.5,
+                false,
                 true,
             )
             .expect_err("invalid target should return the moved pane");

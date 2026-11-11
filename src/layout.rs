@@ -192,7 +192,9 @@ impl TileLayout {
     }
 
     /// Insert an existing pane id next to a target pane without allocating a new
-    /// pane or spawning a terminal runtime. When `focus` is false, focus and its
+    /// pane or spawning a terminal runtime. `before` places the moved pane as
+    /// the first child of the new split (left of or above the target); `ratio`
+    /// is always the first child's share. When `focus` is false, focus and its
     /// history are left untouched.
     pub fn insert_pane_near(
         &mut self,
@@ -200,6 +202,7 @@ impl TileLayout {
         moved: PaneId,
         direction: Direction,
         ratio: f32,
+        before: bool,
         focus: bool,
     ) -> bool {
         if target == moved {
@@ -212,10 +215,41 @@ impl TileLayout {
         let Some(node) = find_pane_mut(&mut self.root, target) else {
             return false;
         };
-        *node = split_node(target, direction, moved, valid_split_ratio(ratio));
+        *node = placed_split_node(target, moved, direction, valid_split_ratio(ratio), before);
         if focus {
             self.set_focus(moved);
         }
+        true
+    }
+
+    /// Move a pane that is already in this layout next to `target`. The moved
+    /// pane is detached first, collapsing its old split, then reinserted with
+    /// the same placement rules as [`Self::insert_pane_near`]. Focus and its
+    /// history are untouched because the set of panes does not change.
+    /// Returns false when either pane is missing or both are the same pane.
+    pub fn move_pane_near(
+        &mut self,
+        moved: PaneId,
+        target: PaneId,
+        direction: Direction,
+        ratio: f32,
+        before: bool,
+    ) -> bool {
+        if moved == target {
+            return false;
+        }
+        let ids = self.pane_ids();
+        if !ids.contains(&moved) || !ids.contains(&target) {
+            return false;
+        }
+        let placeholder = PaneId::from_raw(0);
+        let old = std::mem::replace(&mut self.root, Node::Pane(placeholder));
+        let mut new_root =
+            remove_pane(old, moved).expect("a layout with two distinct panes stays non-empty");
+        let node = find_pane_mut(&mut new_root, target)
+            .expect("target pane survives removing a different pane");
+        *node = placed_split_node(target, moved, direction, valid_split_ratio(ratio), before);
+        self.root = new_root;
         true
     }
 
@@ -616,6 +650,20 @@ fn find_pane_mut(node: &mut Node, target: PaneId) -> Option<&mut Node> {
     }
 }
 
+fn placed_split_node(
+    target: PaneId,
+    moved: PaneId,
+    direction: Direction,
+    split_ratio: f32,
+    before: bool,
+) -> Node {
+    if before {
+        split_node(moved, direction, target, split_ratio)
+    } else {
+        split_node(target, direction, moved, split_ratio)
+    }
+}
+
 fn split_node(target: PaneId, direction: Direction, new_id: PaneId, split_ratio: f32) -> Node {
     Node::Split {
         direction,
@@ -779,7 +827,7 @@ mod tests {
             .split_pane(absent, Direction::Vertical, 0.5)
             .is_none());
         for (target, moved) in [(absent, PaneId::alloc()), (root, second), (root, root)] {
-            assert!(!layout.insert_pane_near(target, moved, Direction::Vertical, 0.3, true));
+            assert!(!layout.insert_pane_near(target, moved, Direction::Vertical, 0.3, false, true));
         }
         assert_eq!(pane_rects(&layout), before);
         assert_eq!(split_snapshot(&layout), splits);
@@ -997,7 +1045,7 @@ mod tests {
         let (mut layout, root) = TileLayout::new();
         let moved = pane(99);
 
-        assert!(layout.insert_pane_near(root, moved, Direction::Horizontal, 0.25, true));
+        assert!(layout.insert_pane_near(root, moved, Direction::Horizontal, 0.25, false, true));
 
         assert_eq!(layout.pane_count(), 2);
         assert_eq!(layout.pane_ids(), vec![root, moved]);
@@ -1324,10 +1372,134 @@ mod tests {
         let mut layout = sample_layout();
         layout.focus_pane(pane(4));
 
-        assert!(layout.insert_pane_near(pane(1), pane(9), Direction::Horizontal, 0.5, false));
+        assert!(layout.insert_pane_near(
+            pane(1),
+            pane(9),
+            Direction::Horizontal,
+            0.5,
+            false,
+            false
+        ));
 
         assert_eq!(layout.focused(), pane(4));
         assert!(layout.close_focused());
+        assert_eq!(layout.focused(), pane(2));
+    }
+
+    #[test]
+    fn insert_pane_near_before_places_moved_pane_first() {
+        let (mut layout, root) = TileLayout::new();
+        let moved = pane(98);
+
+        assert!(layout.insert_pane_near(root, moved, Direction::Vertical, 0.25, true, false));
+
+        assert_eq!(layout.pane_ids(), vec![moved, root]);
+        assert_eq!(layout.focused(), root);
+        assert_eq!(split_snapshot(&layout), vec![(Direction::Vertical, 0.25)]);
+        assert_eq!(pane_rect(&layout, moved), Rect::new(0, 0, 100, 10));
+        assert_eq!(pane_rect(&layout, root), Rect::new(0, 10, 100, 30));
+    }
+
+    fn two_pane_layout() -> TileLayout {
+        TileLayout::from_saved(
+            Node::Split {
+                direction: Direction::Horizontal,
+                ratio: 0.5,
+                first: Box::new(Node::Pane(pane(1))),
+                second: Box::new(Node::Pane(pane(2))),
+            },
+            pane(1),
+        )
+    }
+
+    #[test]
+    fn move_pane_near_places_pane_on_each_side_of_target() {
+        // (direction, before, expected order, moved rect, target rect)
+        let cases = [
+            (
+                Direction::Horizontal,
+                false,
+                vec![pane(2), pane(1)],
+                Rect::new(50, 0, 50, 40),
+                Rect::new(0, 0, 50, 40),
+            ),
+            (
+                Direction::Horizontal,
+                true,
+                vec![pane(1), pane(2)],
+                Rect::new(0, 0, 50, 40),
+                Rect::new(50, 0, 50, 40),
+            ),
+            (
+                Direction::Vertical,
+                false,
+                vec![pane(2), pane(1)],
+                Rect::new(0, 20, 100, 20),
+                Rect::new(0, 0, 100, 20),
+            ),
+            (
+                Direction::Vertical,
+                true,
+                vec![pane(1), pane(2)],
+                Rect::new(0, 0, 100, 20),
+                Rect::new(0, 20, 100, 20),
+            ),
+        ];
+        for (direction, before, order, moved_rect, target_rect) in cases {
+            let mut layout = two_pane_layout();
+            assert!(layout.move_pane_near(pane(1), pane(2), direction, 0.5, before));
+            assert_eq!(layout.pane_ids(), order, "{direction:?} before={before}");
+            assert_eq!(split_snapshot(&layout), vec![(direction, 0.5)]);
+            assert_eq!(pane_rect(&layout, pane(1)), moved_rect);
+            assert_eq!(pane_rect(&layout, pane(2)), target_rect);
+            assert_eq!(layout.focused(), pane(1));
+        }
+    }
+
+    #[test]
+    fn move_pane_near_collapses_old_split_in_three_pane_layout() {
+        // [1 | [2 / 3]] -> move 3 left of 1 -> [[3 | 1] | 2]
+        let mut layout = TileLayout::from_saved(
+            Node::Split {
+                direction: Direction::Horizontal,
+                ratio: 0.5,
+                first: Box::new(Node::Pane(pane(1))),
+                second: Box::new(Node::Split {
+                    direction: Direction::Vertical,
+                    ratio: 0.5,
+                    first: Box::new(Node::Pane(pane(2))),
+                    second: Box::new(Node::Pane(pane(3))),
+                }),
+            },
+            pane(2),
+        );
+
+        assert!(layout.move_pane_near(pane(3), pane(1), Direction::Horizontal, 0.5, true));
+
+        assert_eq!(layout.pane_ids(), vec![pane(3), pane(1), pane(2)]);
+        assert_eq!(
+            split_snapshot(&layout),
+            vec![(Direction::Horizontal, 0.5), (Direction::Horizontal, 0.5)]
+        );
+        assert_eq!(pane_rect(&layout, pane(3)), Rect::new(0, 0, 25, 40));
+        assert_eq!(pane_rect(&layout, pane(1)), Rect::new(25, 0, 25, 40));
+        // Pane 2 took over the whole column its vertical split used to share.
+        assert_eq!(pane_rect(&layout, pane(2)), Rect::new(50, 0, 50, 40));
+        assert_eq!(layout.focused(), pane(2));
+    }
+
+    #[test]
+    fn move_pane_near_is_noop_for_self_or_missing_pane() {
+        let mut layout = sample_layout();
+        let before_rects = pane_rects(&layout);
+        let before_splits = split_snapshot(&layout);
+
+        assert!(!layout.move_pane_near(pane(2), pane(2), Direction::Horizontal, 0.5, false));
+        assert!(!layout.move_pane_near(pane(2), pane(99), Direction::Horizontal, 0.5, false));
+        assert!(!layout.move_pane_near(pane(99), pane(2), Direction::Vertical, 0.5, true));
+
+        assert_eq!(pane_rects(&layout), before_rects);
+        assert_eq!(split_snapshot(&layout), before_splits);
         assert_eq!(layout.focused(), pane(2));
     }
 

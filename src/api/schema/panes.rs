@@ -88,8 +88,14 @@ pub enum PaneMoveDestination {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_pane_id: Option<String>,
         split: SplitDirection,
+        /// First child's share of the new split.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ratio: Option<f32>,
+        /// Which side of the target the moved pane lands on. `before` puts it
+        /// left of (`split: right`) or above (`split: down`) the target.
+        /// Defaults to `after`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<PaneMovePosition>,
     },
     NewTab {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +109,16 @@ pub enum PaneMoveDestination {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab_label: Option<String>,
     },
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneMovePosition {
+    Before,
+    #[default]
+    After,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default)]

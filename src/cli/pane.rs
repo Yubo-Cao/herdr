@@ -1,12 +1,12 @@
 use crate::api::schema::{
     Method, OutputMatch, PaneCurrentParams, PaneDirection, PaneEdgesParams,
     PaneFocusDirectionParams, PaneInputSetParams, PaneLayoutParams, PaneListParams,
-    PaneMoveDestination, PaneMoveParams, PaneNeighborParams, PaneProcessInfoParams, PaneReadParams,
-    PaneReleaseAgentParams, PaneRenameParams, PaneReportAgentParams, PaneReportAgentSessionParams,
-    PaneReportMetadataParams, PaneResizeParams, PaneRightClickTarget, PaneSendInputParams,
-    PaneSendKeysParams, PaneSendTextParams, PaneSplitParams, PaneSwapParams, PaneTarget,
-    PaneWaitForOutputParams, PaneZoomMode, PaneZoomParams, ReadFormat, ReadSource, Request,
-    SplitDirection,
+    PaneMoveDestination, PaneMoveParams, PaneMovePosition, PaneNeighborParams,
+    PaneProcessInfoParams, PaneReadParams, PaneReleaseAgentParams, PaneRenameParams,
+    PaneReportAgentParams, PaneReportAgentSessionParams, PaneReportMetadataParams,
+    PaneResizeParams, PaneRightClickTarget, PaneSendInputParams, PaneSendKeysParams,
+    PaneSendTextParams, PaneSplitParams, PaneSwapParams, PaneTarget, PaneWaitForOutputParams,
+    PaneZoomMode, PaneZoomParams, ReadFormat, ReadSource, Request, SplitDirection,
 };
 
 pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
@@ -779,6 +779,7 @@ fn parse_pane_move_args(args: &[String]) -> Result<PaneMoveParams, String> {
     let mut target_pane_id = None;
     let mut split = None;
     let mut ratio = None;
+    let mut position = None;
     let mut label = None;
     let mut tab_label = None;
     let mut focus = true;
@@ -835,6 +836,17 @@ fn parse_pane_move_args(args: &[String]) -> Result<PaneMoveParams, String> {
                 ratio = Some(parsed);
                 index += 2;
             }
+            "--position" => {
+                let Some(value) = args.get(index + 1) else {
+                    return Err("missing value for --position".into());
+                };
+                position = Some(match value.as_str() {
+                    "before" => PaneMovePosition::Before,
+                    "after" => PaneMovePosition::After,
+                    other => return Err(format!("invalid position: {other}")),
+                });
+                index += 2;
+            }
             "--label" => {
                 let Some(value) = args.get(index + 1) else {
                     return Err("missing value for --label".into());
@@ -884,9 +896,15 @@ fn parse_pane_move_args(args: &[String]) -> Result<PaneMoveParams, String> {
             target_pane_id,
             split,
             ratio,
+            position,
         }
     } else if new_tab {
-        if split.is_some() || target_pane_id.is_some() || new_workspace || tab_label.is_some() {
+        if split.is_some()
+            || target_pane_id.is_some()
+            || position.is_some()
+            || new_workspace
+            || tab_label.is_some()
+        {
             return Err(pane_move_usage());
         }
         PaneMoveDestination::NewTab {
@@ -894,7 +912,12 @@ fn parse_pane_move_args(args: &[String]) -> Result<PaneMoveParams, String> {
             label,
         }
     } else {
-        if split.is_some() || target_pane_id.is_some() || workspace_id.is_some() || new_tab {
+        if split.is_some()
+            || target_pane_id.is_some()
+            || position.is_some()
+            || workspace_id.is_some()
+            || new_tab
+        {
             return Err(pane_move_usage());
         }
         PaneMoveDestination::NewWorkspace { label, tab_label }
@@ -908,7 +931,7 @@ fn parse_pane_move_args(args: &[String]) -> Result<PaneMoveParams, String> {
 }
 
 fn pane_move_usage() -> String {
-    "usage: herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--focus|--no-focus]\n       herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]\n       herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]"
+    "usage: herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--position before|after] [--focus|--no-focus]\n       herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]\n       herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]"
         .into()
 }
 
@@ -1691,7 +1714,7 @@ fn print_pane_help() {
     );
     eprintln!("  herdr pane swap --direction left|right|up|down [--pane ID|--current]");
     eprintln!("  herdr pane swap --source-pane ID --target-pane ID");
-    eprintln!("  herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--focus|--no-focus]");
+    eprintln!("  herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--position before|after] [--focus|--no-focus]");
     eprintln!("  herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]");
     eprintln!("  herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]");
     eprintln!("  herdr pane close <pane_id>");
@@ -1917,8 +1940,50 @@ mod tests {
                 target_pane_id: Some("issue-3".into()),
                 split: SplitDirection::Right,
                 ratio: Some(0.25),
+                position: None,
             }
         );
+    }
+
+    #[test]
+    fn parse_pane_move_args_accepts_position_for_existing_tab_only() {
+        let params = parse_pane_move_args(&args(&[
+            "issue-1",
+            "--tab",
+            "issue:1",
+            "--split",
+            "down",
+            "--target-pane",
+            "issue-2",
+            "--position",
+            "before",
+        ]))
+        .unwrap();
+        assert_eq!(
+            params.destination,
+            PaneMoveDestination::Tab {
+                tab_id: "issue:1".into(),
+                target_pane_id: Some("issue-2".into()),
+                split: SplitDirection::Down,
+                ratio: None,
+                position: Some(PaneMovePosition::Before),
+            }
+        );
+
+        let err = parse_pane_move_args(&args(&["issue-1", "--new-tab", "--position", "before"]))
+            .unwrap_err();
+        assert!(err.contains("usage: herdr pane move"));
+        let err = parse_pane_move_args(&args(&[
+            "issue-1",
+            "--tab",
+            "issue:1",
+            "--split",
+            "down",
+            "--position",
+            "left",
+        ]))
+        .unwrap_err();
+        assert!(err.contains("invalid position"));
     }
 
     #[test]

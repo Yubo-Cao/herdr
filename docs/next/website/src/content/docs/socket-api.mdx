@@ -270,20 +270,31 @@ running processes. The response is `type: "pane_swap"` with `changed`, optional
 `cross_tab`. When a tab is zoomed, swap keeps zoom active and mutates the hidden
 full-tab layout.
 
-`pane.move` moves a running pane to a different tab, a new tab, or a new
-workspace:
+`pane.move` moves a running pane to a different tab, a new tab, a new
+workspace, or next to another pane in its own tab:
 
 ```json
 {"id":"req_move_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"tab","tab_id":"w1:t2","target_pane_id":"w1:p3","split":"right","ratio":0.5},"focus":true}}
+{"id":"req_move_same_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"tab","tab_id":"w1:t1","target_pane_id":"w1:p1","split":"down","position":"before"},"focus":true}}
 {"id":"req_move_new_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"new_tab","workspace_id":"w1","label":"logs"},"focus":true}}
 {"id":"req_move_new_workspace","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"new_workspace","label":"logs","tab_label":"main"},"focus":true}}
 ```
 
 Existing-tab moves require `split: "right" | "down"`. `target_pane_id` is
-optional and defaults to the target tab's focused pane. Same-tab layout changes
-remain `pane.swap`; moving to the source tab returns `changed: false` with
-`reason: "same_tab"`. Moves involving a zoomed source or target tab return
-`changed: false` with `reason: "zoomed_tab"`.
+optional and defaults to the target tab's focused pane. `position` is
+`"after"` (default) or `"before"`: `before` places the moved pane left of the
+target for `split: "right"` and above it for `split: "down"`. `ratio` is the
+first child's share of the new split and defaults to `0.5`.
+
+When `tab_id` is the source tab and `target_pane_id` names a different pane in
+it, the pane is rearranged in place: it leaves its old split (which collapses)
+and is inserted next to the target. The response, `pane.moved` event, and
+`layout.updated` event match a cross-tab move, with `source_layout` equal to
+`target_layout`. Moving to the source tab without a `target_pane_id`, or with
+the pane itself as target, returns `changed: false` with `reason: "same_tab"`.
+Moves involving a zoomed source or target tab return `changed: false` with
+`reason: "zoomed_tab"`. `pane.swap` still exchanges two panes without changing
+the split shape.
 
 The response is `type: "pane_move"` with `changed`, optional `reason`,
 `previous_pane_id`, `previous_workspace_id`, `previous_tab_id`, the moved

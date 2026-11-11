@@ -1461,3 +1461,52 @@ fn pane_link_resolve_round_trips() {
         result
     );
 }
+
+#[test]
+fn pane_move_tab_destination_position_is_optional_snake_case() {
+    let json = serde_json::json!({
+        "id": "req_move",
+        "method": "pane.move",
+        "params": {
+            "pane_id": "w1:p1",
+            "destination": {
+                "type": "tab",
+                "tab_id": "w1:t1",
+                "target_pane_id": "w1:p2",
+                "split": "down",
+                "position": "before"
+            },
+            "focus": true
+        }
+    });
+    let request: Request = serde_json::from_value(json.clone()).unwrap();
+    let Method::PaneMove(params) = &request.method else {
+        panic!("expected pane.move");
+    };
+    assert_eq!(
+        params.destination,
+        PaneMoveDestination::Tab {
+            tab_id: "w1:t1".into(),
+            target_pane_id: Some("w1:p2".into()),
+            split: SplitDirection::Down,
+            ratio: None,
+            position: Some(PaneMovePosition::Before),
+        }
+    );
+    assert_eq!(serde_json::to_value(&request).unwrap(), json);
+
+    let legacy: PaneMoveDestination = serde_json::from_value(serde_json::json!({
+        "type": "tab",
+        "tab_id": "w1:t1",
+        "split": "right"
+    }))
+    .unwrap();
+    let PaneMoveDestination::Tab { position, .. } = &legacy else {
+        panic!("expected tab destination");
+    };
+    assert_eq!(*position, None);
+    assert!(serde_json::to_value(&legacy)
+        .unwrap()
+        .get("position")
+        .is_none());
+}

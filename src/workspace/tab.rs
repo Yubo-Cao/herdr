@@ -484,12 +484,17 @@ impl Tab {
         moved: MovedPane,
         direction: Direction,
         ratio: f32,
+        before: bool,
         focus: bool,
     ) -> Result<PaneId, MovedPane> {
-        if !self
-            .layout
-            .insert_pane_near(target_pane_id, moved.pane_id, direction, ratio, focus)
-        {
+        if !self.layout.insert_pane_near(
+            target_pane_id,
+            moved.pane_id,
+            direction,
+            ratio,
+            before,
+            focus,
+        ) {
             return Err(moved);
         }
         let pane_id = moved.pane_id;
