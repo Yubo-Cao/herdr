@@ -527,3 +527,75 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
             if params.workspace_id == "ws_1" && !params.close_group
     ));
 }
+
+#[test]
+fn double_clicking_a_tab_or_pane_border_opens_rename() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("composed frame");
+
+    let click = |state: &mut ClientShellState, column: u16, row: u16| {
+        state.handle_raw_events(vec![
+            RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::empty(),
+            }),
+            RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::empty(),
+            }),
+        ])
+    };
+
+    let (tab, tab_id) = state.hits.tabs[0].clone();
+    click(&mut state, tab.x + 1, tab.y);
+    assert!(
+        state.overlay.is_none(),
+        "a single click only focuses the tab"
+    );
+    click(&mut state, tab.x + 1, tab.y);
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            target: ClientRenameTarget::Tab { tab_id: ref id, .. },
+            ..
+        })) if *id == tab_id
+    ));
+
+    state.overlay = None;
+    let mut bordered = surface();
+    bordered.panes[0].rect = crate::protocol::SurfaceRect {
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 6,
+    };
+    bordered.panes[0].inner_rect = crate::protocol::SurfaceRect {
+        x: 1,
+        y: 1,
+        width: 8,
+        height: 4,
+    };
+    state.set_pane_surface(bordered);
+    state.compose(106, 20).expect("composed frame");
+    let pane = state.hits.panes[0].clone();
+    assert!(pane.inner_rect.y > pane.rect.y, "pane has a top border");
+    click(&mut state, pane.rect.x + 1, pane.rect.y);
+    assert!(
+        state.overlay.is_none(),
+        "a single border click only focuses the pane"
+    );
+    click(&mut state, pane.rect.x + 1, pane.rect.y);
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            target: ClientRenameTarget::Pane { ref pane_id },
+            ..
+        })) if *pane_id == pane.pane_id
+    ));
+}

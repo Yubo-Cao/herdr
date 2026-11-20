@@ -5,6 +5,27 @@ const SELECTION_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::
 const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl ClientShellState {
+    /// Records a plain click on a tab or pane border and reports whether it
+    /// completes a double click on the same target.
+    pub(super) fn register_chrome_click(
+        &mut self,
+        target: ClientChromeClick,
+        modifiers: crossterm::event::KeyModifiers,
+    ) -> bool {
+        let now = std::time::Instant::now();
+        if !modifiers.is_empty() {
+            self.last_chrome_click = None;
+            return false;
+        }
+        let double_click = self.last_chrome_click.take().is_some_and(|(last, at)| {
+            last == target && now.duration_since(at) <= std::time::Duration::from_millis(350)
+        });
+        if !double_click {
+            self.last_chrome_click = Some((target, now));
+        }
+        double_click
+    }
+
     fn set_sidebar_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
         let (min, max) = crate::config::validated_sidebar_bounds(
             self.config.sidebar_min_width,
@@ -1374,12 +1395,20 @@ impl ClientShellState {
                 return;
             }
             if let Some(press) = self.tab_press.take() {
+                let double_click = self.register_chrome_click(
+                    ClientChromeClick::Tab(press.tab_id.clone()),
+                    mouse.modifiers,
+                );
                 self.push_endpoint_method(
                     crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget {
-                        tab_id: press.tab_id,
+                        tab_id: press.tab_id.clone(),
                     }),
                     outcome,
                 );
+                if double_click {
+                    self.open_tab_rename(press.tab_id);
+                    outcome.repaint = true;
+                }
                 return;
             }
         }
@@ -2269,6 +2298,21 @@ impl ClientShellState {
                                 hit.scroll,
                             ));
                         }
+                    } else if !hit.popup
+                        && self.register_chrome_click(
+                            ClientChromeClick::PaneBorder(hit.pane_id.clone()),
+                            mouse.modifiers,
+                        )
+                    {
+                        self.push_endpoint_method(
+                            crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {
+                                pane_id: hit.pane_id.clone(),
+                            }),
+                            outcome,
+                        );
+                        self.open_pane_rename(hit.pane_id);
+                        outcome.repaint = true;
+                        return;
                     }
                     self.push_endpoint_method(
                         crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {

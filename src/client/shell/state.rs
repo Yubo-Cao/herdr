@@ -179,6 +179,12 @@ pub(super) struct ClientWorkspacePress {
     pub(super) start_row: u16,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ClientChromeClick {
+    Tab(String),
+    PaneBorder(String),
+}
+
 pub(super) struct ClientTabPress {
     pub(super) tab_id: String,
     pub(super) workspace_id: String,
@@ -877,6 +883,8 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
+    /// Last plain click on a tab or pane border, for double-click rename.
+    pub(super) last_chrome_click: Option<(ClientChromeClick, std::time::Instant)>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
@@ -1051,6 +1059,7 @@ impl ClientShellState {
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
             last_sidebar_divider_click: None,
+            last_chrome_click: None,
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,
