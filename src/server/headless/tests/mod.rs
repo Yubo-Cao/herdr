@@ -115,6 +115,7 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         next_client_id: 1,
         foreground_client_id: None,
         tab_geometry_controllers: HashMap::new(),
+        tab_last_surface_size: HashMap::new(),
         popup_owner_tab_id: None,
         client_shell_boot_id: "test-boot".into(),
         sent_window_title: None,
@@ -730,6 +731,7 @@ async fn client_shell_attach_seeds_workspace() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id: 6,
             surface_cols: 80,
             surface_rows: 23,
@@ -773,6 +775,7 @@ async fn completion_guard_endpoint_pairs_runtime_completions_with_snapshots() {
         surface_reuse: false,
         surface_delta: false,
         surface_scroll: false,
+        connect_scope: ClientShellConnectScope::default(),
         writer,
     });
     let (_, initial) = client_shell_projection(&control_rx);
@@ -822,6 +825,7 @@ async fn client_shell_endpoint_request_uses_the_selected_connection() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id,
             surface_cols: 80,
             surface_rows: 23,
@@ -941,6 +945,7 @@ async fn client_shell_pairs_agent_view_set_replacement_and_clear_with_snapshots(
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id: 77,
             surface_cols: 80,
             surface_rows: 23,
@@ -1044,6 +1049,7 @@ async fn client_shell_receives_metadata_then_shell_free_pane_surface() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id: 7,
             surface_cols: 80,
             surface_rows: 23,
@@ -1212,6 +1218,7 @@ fn connect_test_shell(
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id,
             surface_cols,
             surface_rows,
@@ -1817,6 +1824,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id: 13,
             surface_cols: 80,
             surface_rows: 23,
@@ -1842,6 +1850,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id: 14,
             surface_cols: 80,
             surface_rows: 23,
@@ -2660,6 +2669,276 @@ async fn client_shell_tabs_render_accept_input_and_resize_independently() {
     shutdown_test_runtimes(&mut server);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn connect_scoped_test_shell(
+    server: &mut HeadlessServer,
+    client_id: u64,
+    surface_cols: u16,
+    surface_rows: u16,
+    initial_pane_id: Option<String>,
+    initial_pane_size: Option<(u16, u16)>,
+) -> (
+    std::sync::mpsc::Receiver<Vec<u8>>,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+) {
+    let (writer, control, render) = test_client_writer();
+    assert!(
+        server.handle_server_event(ServerEvent::ClientShellConnected {
+            surface_reuse: false,
+            surface_delta: false,
+            surface_scroll: false,
+            connect_scope: ClientShellConnectScope {
+                tab_scoped_geometry: true,
+                initial_pane_id,
+                initial_pane_size: initial_pane_size
+                    .map(|(cols, rows)| crate::protocol::ClientSurfaceSize { cols, rows }),
+            },
+            client_id,
+            surface_cols,
+            surface_rows,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            pixel_mouse: false,
+            direct_graphics: false,
+            endpoint_keybindings: false,
+            mouse_capture: false,
+            surface_active: true,
+            writer,
+        })
+    );
+    (control, render)
+}
+
+#[tokio::test]
+async fn tab_scoped_geometry_sole_client_only_resizes_targeted_initial_tab() {
+    let mut server = test_headless_server();
+    let mut workspace = crate::workspace::Workspace::test_new("scoped-primary");
+    let first_pane = workspace.tabs[0].root_pane;
+    let second_tab = workspace.test_add_tab(Some("alt-screen"));
+    let second_pane = workspace.tabs[second_tab].root_pane;
+    workspace.insert_test_runtime(
+        first_pane,
+        crate::terminal::TerminalRuntime::test_with_screen_bytes(128, 55, b"CURSOR_MAIN"),
+    );
+    workspace.insert_test_runtime(
+        second_pane,
+        crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b"\x1b[?1049hCLAUDE_ALT"),
+    );
+    let mut other_workspace = crate::workspace::Workspace::test_new("scoped-background");
+    let bg_pane = other_workspace.tabs[0].root_pane;
+    other_workspace.insert_test_runtime(
+        bg_pane,
+        crate::terminal::TerminalRuntime::test_with_screen_bytes(140, 40, b"BG_WORKSPACE"),
+    );
+    server.app.state.workspaces = vec![workspace, other_workspace];
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    server.app.state.mode = crate::app::Mode::Terminal;
+
+    let first_pane_id = server.app.public_pane_id(0, first_pane).unwrap();
+    let second_pane_id = server.app.public_pane_id(0, second_pane).unwrap();
+
+    // Connect sole scoped client targeting Tab 2 (alternate screen, 0 scrollbar col)
+    // with a deliberately +1 overestimated fallback surface size (121x45).
+    let (second_control, second_render) = connect_scoped_test_shell(
+        &mut server,
+        41,
+        121,
+        45,
+        Some(second_pane_id.clone()),
+        Some((120, 45)),
+    );
+    let _ = second_control.recv().expect("second tab initial snapshot");
+
+    // Background Tab 1 (even though it is the default active tab) and Workspace 2
+    // must NOT be resized.
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&first_pane].current_size(),
+        (55, 128)
+    );
+    assert_eq!(
+        server.app.state.workspaces[1].test_runtimes[&bg_pane].current_size(),
+        (40, 140)
+    );
+    // Tab 2's alternate-screen pane must be solved directly to 120x45 without overshoot.
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&second_pane].current_size(),
+        (45, 120)
+    );
+    assert_eq!(server.clients[&41].terminal_size, (120, 45));
+
+    server.render_and_stream();
+    let surface = match read_server_message(second_render.recv().expect("second surface")) {
+        ServerMessage::PaneSurface(surface) => surface,
+        other => panic!("expected pane surface, got {other:?}"),
+    };
+    assert_eq!(surface.frame.width, 120);
+    assert_eq!(surface.frame.height, 45);
+    assert_eq!(surface.panes.len(), 1);
+    assert_eq!(surface.panes[0].pane_id, second_pane_id);
+    assert_eq!(surface.panes[0].inner_rect.width, 120);
+    assert_eq!(surface.panes[0].inner_rect.height, 45);
+
+    // Resizing the sole scoped client must only resize its own tab.
+    assert!(server.handle_server_event(ServerEvent::ClientShellResize {
+        client_id: 41,
+        surface_cols: 110,
+        surface_rows: 40,
+        cell_width_px: 0,
+        cell_height_px: 0,
+        pixel_mouse: false,
+    }));
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&second_pane].current_size(),
+        (40, 110)
+    );
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&first_pane].current_size(),
+        (55, 128)
+    );
+    assert_eq!(
+        server.app.state.workspaces[1].test_runtimes[&bg_pane].current_size(),
+        (40, 140)
+    );
+
+    // Connect a second scoped client targeting Tab 1 (primary screen, 1 scrollbar col),
+    // then disconnect Client 41 so Client 42 becomes the sole client.
+    let (first_control, _) = connect_scoped_test_shell(
+        &mut server,
+        42,
+        128,
+        55,
+        Some(first_pane_id),
+        Some((128, 55)),
+    );
+    let _ = first_control.recv().expect("first tab initial snapshot");
+    assert_eq!(server.clients[&42].terminal_size, (129, 55));
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&first_pane].current_size(),
+        (55, 128)
+    );
+
+    server.remove_client_and_resize_if_needed(41);
+    // Becoming the sole scoped client must NOT touch Tab 2 or Workspace 2.
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&second_pane].current_size(),
+        (40, 110)
+    );
+    assert_eq!(
+        server.app.state.workspaces[1].test_runtimes[&bg_pane].current_size(),
+        (40, 140)
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn tab_scoped_geometry_split_tab_preserves_equilibrium_across_reconnect() {
+    let mut server = test_headless_server();
+    server.app.state.pane_borders = crate::config::PaneBordersConfig::Auto;
+    server.app.state.pane_gaps = false;
+    server.app.state.pane_outer_borders = false;
+    let mut workspace = crate::workspace::Workspace::test_new("scoped-split");
+    let left_pane = workspace.tabs[0].root_pane;
+    let right_pane = workspace.test_split(ratatui::layout::Direction::Horizontal);
+    workspace.insert_test_runtime(
+        left_pane,
+        crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b"LEFT_PRIMARY"),
+    );
+    workspace.insert_test_runtime(
+        right_pane,
+        crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b"RIGHT_PRIMARY"),
+    );
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    server.app.state.mode = crate::app::Mode::Terminal;
+
+    let left_pane_id = server.app.public_pane_id(0, left_pane).unwrap();
+    let right_pane_id = server.app.public_pane_id(0, right_pane).unwrap();
+
+    // Left connects first wanting 100x40 inner.
+    let (left_ctrl, _) = connect_scoped_test_shell(
+        &mut server,
+        51,
+        205,
+        42,
+        Some(left_pane_id.clone()),
+        Some((100, 40)),
+    );
+    let _ = left_ctrl.recv().expect("left snapshot");
+    let settled_surface = server.clients[&51].terminal_size;
+    let left_after_first = server.app.state.workspaces[0].test_runtimes[&left_pane].current_size();
+    let right_after_first =
+        server.app.state.workspaces[0].test_runtimes[&right_pane].current_size();
+    assert_eq!(left_after_first, (40, 100));
+
+    // Right connects second wanting 100x40 inner: existing controller's surface fits
+    // without overshoot (99x40 or 100x40), so Right adopts it without resizing Left.
+    let (right_ctrl, _) = connect_scoped_test_shell(
+        &mut server,
+        52,
+        205,
+        42,
+        Some(right_pane_id.clone()),
+        Some((100, 40)),
+    );
+    let _ = right_ctrl.recv().expect("right snapshot");
+    assert_eq!(server.clients[&52].terminal_size, settled_surface);
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&left_pane].current_size(),
+        left_after_first
+    );
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&right_pane].current_size(),
+        right_after_first
+    );
+
+    // Disconnect both (simulating switching to another tab), then reconnect in REVERSE
+    // order (Right first, then Left): remembered tab surface preserves exact sizes!
+    server.remove_client_and_resize_if_needed(51);
+    server.remove_client_and_resize_if_needed(52);
+    assert_eq!(server.app_client_count(), 0);
+
+    let (right_ctrl_2, _) = connect_scoped_test_shell(
+        &mut server,
+        53,
+        205,
+        42,
+        Some(right_pane_id),
+        Some((100, 40)),
+    );
+    let _ = right_ctrl_2.recv().expect("right reconnect snapshot");
+    assert_eq!(server.clients[&53].terminal_size, settled_surface);
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&left_pane].current_size(),
+        left_after_first
+    );
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&right_pane].current_size(),
+        right_after_first
+    );
+
+    let (left_ctrl_2, _) = connect_scoped_test_shell(
+        &mut server,
+        54,
+        205,
+        42,
+        Some(left_pane_id),
+        Some((100, 40)),
+    );
+    let _ = left_ctrl_2.recv().expect("left reconnect snapshot");
+    assert_eq!(server.clients[&54].terminal_size, settled_surface);
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&left_pane].current_size(),
+        left_after_first
+    );
+    assert_eq!(
+        server.app.state.workspaces[0].test_runtimes[&right_pane].current_size(),
+        right_after_first
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
 #[tokio::test]
 async fn public_background_tab_create_preserves_client_locations() {
     let mut server = test_headless_server();
@@ -2869,6 +3148,7 @@ async fn public_api_focus_replaces_every_client_shell_projection() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id: 9,
             surface_cols: 80,
             surface_rows: 23,
@@ -3116,6 +3396,7 @@ async fn client_shell_streams_and_targets_popup_terminal_content() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id: 12,
             surface_cols: 80,
             surface_rows: 23,
@@ -6762,6 +7043,7 @@ async fn client_shell_requests_host_pixels_for_an_unfocused_pixel_pane() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            connect_scope: ClientShellConnectScope::default(),
             client_id: 7,
             surface_cols: 80,
             surface_rows: 23,

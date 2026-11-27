@@ -46,8 +46,8 @@ const OBSERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maximum input payload size (bytes) for a single `ClientMessage::Input`.
 const MAX_INPUT_PAYLOAD: usize = 1024 * 1024; // 1 MB
-const MAX_CLIENT_SHELL_DIMENSION: u16 = 4096;
-const MAX_CLIENT_SHELL_CELLS: u32 = 1_000_000;
+pub(crate) const MAX_CLIENT_SHELL_DIMENSION: u16 = 4096;
+pub(crate) const MAX_CLIENT_SHELL_CELLS: u32 = 1_000_000;
 const MAX_CLIENT_CELL_SIZE_PX: u32 = 4096;
 
 fn client_shell_geometry_error(
@@ -391,6 +391,14 @@ impl ClientWriterQueue {
     }
 }
 
+/// Optional per-connection scoping hints sent in `endpoint.hello.v1`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ClientShellConnectScope {
+    pub(crate) tab_scoped_geometry: bool,
+    pub(crate) initial_pane_id: Option<String>,
+    pub(crate) initial_pane_size: Option<crate::protocol::ClientSurfaceSize>,
+}
+
 /// Internal event sent from client transport threads to the main event loop.
 #[derive(Debug)]
 pub(crate) enum ServerEvent {
@@ -419,6 +427,7 @@ pub(crate) enum ServerEvent {
         surface_reuse: bool,
         surface_delta: bool,
         surface_scroll: bool,
+        connect_scope: ClientShellConnectScope,
         writer: ClientWriter,
     },
     /// A client sent an input message.
@@ -772,6 +781,11 @@ pub(crate) fn handle_client_handshake(
                     hello.cell_width_px,
                     hello.cell_height_px,
                 )
+                .or_else(|| {
+                    hello
+                        .initial_pane_size
+                        .and_then(|size| client_shell_geometry_error(size, 0, 0))
+                })
                 .map(|reason| ("invalid_surface", reason.to_owned()))
             };
             if let Some((code, reason)) = incompatibility {
@@ -794,6 +808,11 @@ pub(crate) fn handle_client_handshake(
                     hello.surface_delta,
                     hello.input_claims_geometry,
                     hello.surface_scroll,
+                    ClientShellConnectScope {
+                        tab_scoped_geometry: hello.tab_scoped_geometry,
+                        initial_pane_id: hello.initial_pane_id,
+                        initial_pane_size: hello.initial_pane_size,
+                    },
                 )),
             )
         }
@@ -893,6 +912,7 @@ pub(crate) fn handle_client_handshake(
         surface_delta,
         input_claims_geometry,
         surface_scroll,
+        connect_scope,
     )) = shell_options
     {
         input_geometry_opt_out = !input_claims_geometry;
@@ -910,6 +930,7 @@ pub(crate) fn handle_client_handshake(
             surface_reuse,
             surface_delta,
             surface_scroll,
+            connect_scope,
             writer,
         }
     } else {
@@ -1511,6 +1532,9 @@ mod tests {
             surface_delta: false,
             input_claims_geometry: true,
             surface_scroll: false,
+            tab_scoped_geometry: false,
+            initial_pane_id: None,
+            initial_pane_size: None,
             snapshot_codecs: vec![crate::protocol::endpoint::SNAPSHOT_CODEC_V1.into()],
             surface_codecs: vec![crate::protocol::endpoint::SURFACE_CODEC_V1.into()],
             input_codecs: vec![crate::protocol::endpoint::INPUT_CODEC_V1.into()],
@@ -2062,11 +2086,13 @@ mod tests {
                 surface_reuse,
                 surface_delta,
                 surface_scroll,
+                connect_scope,
                 writer,
             } => {
                 assert!(!surface_reuse);
                 assert!(!surface_delta);
                 assert!(!surface_scroll);
+                assert_eq!(connect_scope, ClientShellConnectScope::default());
                 assert_eq!(client_id, 43);
                 assert_eq!((surface_cols, surface_rows), (80, 29));
                 assert_eq!((cell_width_px, cell_height_px), (8, 16));

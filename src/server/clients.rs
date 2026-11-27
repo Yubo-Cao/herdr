@@ -196,6 +196,9 @@ pub(crate) struct ClientConnection {
     /// ownership. A shell relaying input typed on another device turns this off so the
     /// device that displays the tab keeps its size.
     pub(crate) shell_input_claims_geometry: bool,
+    /// Whether this shell's geometry applies solely to the tab it views rather
+    /// than resizing unviewed background tabs when it is the only active shell.
+    pub(crate) shell_tab_scoped_geometry: bool,
     /// Channels for sending framed ServerMessage data to the client writer thread.
     pub(crate) writer: Option<ClientWriter>,
 }
@@ -260,6 +263,7 @@ impl ClientConnection {
             shell_deferred_navigation_response: None,
             shell_uses_endpoint_keybindings: false,
             shell_input_claims_geometry: true,
+            shell_tab_scoped_geometry: false,
             writer,
         }
     }

@@ -20,7 +20,8 @@ pub(crate) use self::panes::popup_pane_rects;
 use self::panes::resize_popup_pane;
 pub(crate) use self::panes::{
     apply_pane_chrome, new_layout_terminal_sizes, new_pane_terminal_size, pane_inner_rect,
-    pane_is_scrolled_back, render_selection_highlight, NewPanePlacement,
+    pane_inner_size_fits_without_overshoot, pane_inner_size_for_surface, pane_is_scrolled_back,
+    render_selection_highlight, surface_size_for_pane_inner_size, NewPanePlacement,
 };
 pub(crate) use self::release_notes::{
     product_announcement_display_lines, product_announcement_scroll_metrics,

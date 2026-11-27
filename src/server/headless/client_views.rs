@@ -89,7 +89,7 @@ impl HeadlessServer {
             .and_then(|target| self.tab_id_for_target(target))
     }
 
-    fn client_shell_topology(&self) -> ClientShellTopology {
+    pub(super) fn client_shell_topology(&self) -> ClientShellTopology {
         let focused_workspace_id = self
             .app
             .state
@@ -145,6 +145,8 @@ impl HeadlessServer {
         self.tab_geometry_controllers.retain(|tab_id, client_id| {
             topology.tab_workspace_ids.contains_key(tab_id) && live_clients.contains(client_id)
         });
+        self.tab_last_surface_size
+            .retain(|tab_id, _| topology.tab_workspace_ids.contains_key(tab_id));
         for client in self
             .clients
             .values_mut()
@@ -577,7 +579,8 @@ impl HeadlessServer {
             crate::kitty_graphics::HostCellSize::default()
         };
         let area = Rect::new(0, 0, cols, rows);
-        if self.app_client_count() == 1 {
+        if self.app_client_count() == 1 && !client.shell_tab_scoped_geometry {
+            let mut resized_tab_ids = Vec::new();
             for (workspace_index, workspace) in self.app.state.workspaces.iter().enumerate() {
                 for tab_index in 0..workspace.tabs.len() {
                     crate::ui::resize_tab_surface(
@@ -588,7 +591,13 @@ impl HeadlessServer {
                         area,
                         cell_size,
                     );
+                    if let Some(tab_id) = self.app.public_tab_id(workspace_index, tab_index) {
+                        resized_tab_ids.push(tab_id);
+                    }
                 }
+            }
+            for tab_id in resized_tab_ids {
+                self.tab_last_surface_size.insert(tab_id, (cols, rows));
             }
         } else {
             crate::ui::compute_tab_surface_for(
@@ -599,6 +608,9 @@ impl HeadlessServer {
                 true,
                 cell_size,
             );
+            if let Some(tab_id) = self.tab_id_for_target(target) {
+                self.tab_last_surface_size.insert(tab_id, (cols, rows));
+            }
         }
         if self
             .popup_owner_tab_id

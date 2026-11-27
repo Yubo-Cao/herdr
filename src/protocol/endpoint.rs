@@ -41,6 +41,11 @@ pub const INPUT_GEOMETRY_KIND: &str = "endpoint.input-geometry.v1";
 /// alternate_scroll`), so a client may send such wheels instead of scrolling
 /// history. Without it, the server sends one key per wheel event at most.
 pub const ALTERNATE_SCROLL_CAPABILITY: &str = "alternate_scroll";
+/// The server honors `tab_scoped_geometry`, `initial_pane_id`, and
+/// `initial_pane_size` in `endpoint.hello.v1`, scoping the client's initial
+/// location and geometry to its target tab without resizing unviewed
+/// background tabs.
+pub const SCOPED_TAB_GEOMETRY_CAPABILITY: &str = "scoped_tab_geometry";
 
 /// Whether later pane and popup input from this shell may take foreground and
 /// tab-geometry ownership. A client relaying input typed on another device
@@ -86,6 +91,19 @@ pub struct EndpointClientHello {
     /// Accept the optional scroll-aware patch encoding on this connection.
     #[serde(default)]
     pub surface_scroll: bool,
+    /// Scope this shell's geometry solely to the tab it views instead of
+    /// resizing unviewed background tabs when it is the sole active shell.
+    #[serde(default)]
+    pub tab_scoped_geometry: bool,
+    /// Optional pane ID to focus this shell's initial view on at connect time
+    /// rather than seeding on the server's default active tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_pane_id: Option<String>,
+    /// Optional desired inner terminal dimensions (cols x rows) for
+    /// `initial_pane_id`. When valid and `initial_pane_id` resolves, the
+    /// server derives the exact tab surface size needed for that pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_pane_size: Option<ClientSurfaceSize>,
     #[serde(default)]
     pub snapshot_codecs: Vec<String>,
     #[serde(default)]
@@ -198,6 +216,7 @@ impl EndpointServerWelcome {
                 AGENT_COMPLETIONS_CAPABILITY.into(),
                 INPUT_GEOMETRY_CAPABILITY.into(),
                 ALTERNATE_SCROLL_CAPABILITY.into(),
+                SCOPED_TAB_GEOMETRY_CAPABILITY.into(),
             ],
             error: None,
         }
@@ -240,6 +259,9 @@ mod tests {
             surface_delta: false,
             input_claims_geometry: true,
             surface_scroll: false,
+            tab_scoped_geometry: false,
+            initial_pane_id: None,
+            initial_pane_size: None,
             snapshot_codecs: vec![SNAPSHOT_CODEC_V1.into()],
             surface_codecs: vec![SURFACE_CODEC_V1.into()],
             input_codecs: vec![INPUT_CODEC_V1.into()],
@@ -412,7 +434,34 @@ mod tests {
                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
                 INPUT_GEOMETRY_CAPABILITY.to_string(),
                 ALTERNATE_SCROLL_CAPABILITY.to_string(),
+                SCOPED_TAB_GEOMETRY_CAPABILITY.to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn hello_scoped_tab_geometry_defaults_and_decodes() {
+        let mut value = serde_json::to_value(hello()).unwrap();
+        value.as_object_mut().unwrap().remove("tab_scoped_geometry");
+        value.as_object_mut().unwrap().remove("initial_pane_id");
+        value.as_object_mut().unwrap().remove("initial_pane_size");
+        let decoded: EndpointClientHello = serde_json::from_value(value.clone()).unwrap();
+        assert!(!decoded.tab_scoped_geometry);
+        assert_eq!(decoded.initial_pane_id, None);
+        assert_eq!(decoded.initial_pane_size, None);
+
+        value["tab_scoped_geometry"] = serde_json::json!(true);
+        value["initial_pane_id"] = serde_json::json!("w1:p2");
+        value["initial_pane_size"] = serde_json::json!({ "cols": 128, "rows": 55 });
+        let decoded: EndpointClientHello = serde_json::from_value(value).unwrap();
+        assert!(decoded.tab_scoped_geometry);
+        assert_eq!(decoded.initial_pane_id.as_deref(), Some("w1:p2"));
+        assert_eq!(
+            decoded.initial_pane_size,
+            Some(ClientSurfaceSize {
+                cols: 128,
+                rows: 55
+            })
         );
     }
 

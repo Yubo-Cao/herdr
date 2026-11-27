@@ -160,6 +160,203 @@ pub(crate) fn pane_inner_rect(area: Rect, borders: Borders) -> Rect {
     }
 }
 
+fn tab_pane_inner_sizes_for_surface(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    workspace_index: usize,
+    tab_index: usize,
+    surface_cols: u16,
+    surface_rows: u16,
+) -> Option<Vec<(PaneId, u16, u16)>> {
+    if surface_cols == 0 || surface_rows == 0 {
+        return None;
+    }
+    let tab = app.workspaces.get(workspace_index)?.tabs.get(tab_index)?;
+    let area = Rect::new(0, 0, surface_cols, surface_rows);
+    let multi_pane = tab.layout.pane_count() > 1;
+    let inner_for = |pane_id: PaneId, pane_inner: Rect| {
+        let alt_screen =
+            runtime_for_tab_pane(app, terminal_runtimes, workspace_index, tab, pane_id)
+                .is_some_and(|(_, rt)| rt.alternate_screen_active());
+        let scrollbar_gutter = app.pane_scrollbars && !alt_screen;
+        let inner = terminal_inner_rect_for(pane_inner, scrollbar_gutter);
+        (pane_id, inner.width, inner.height)
+    };
+    if tab.zoomed {
+        let focused_id = tab.layout.focused();
+        let pane_inner = pane_inner_rect(area, zoomed_pane_borders(app, multi_pane));
+        return Some(vec![inner_for(focused_id, pane_inner)]);
+    }
+    let panes = apply_pane_chrome(
+        tab.layout.panes(area),
+        app.pane_borders,
+        app.pane_gaps,
+        app.pane_outer_borders,
+    );
+    Some(
+        panes
+            .into_iter()
+            .map(|info| {
+                let pane_inner = pane_inner_rect(info.rect, info.borders);
+                inner_for(info.id, pane_inner)
+            })
+            .collect(),
+    )
+}
+
+/// Returns the inner terminal dimensions `(cols, rows)` that `pane_id` would
+/// receive if its tab were laid out inside `surface_cols x surface_rows`,
+/// without resizing any runtime.
+pub(crate) fn pane_inner_size_for_surface(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    workspace_index: usize,
+    tab_index: usize,
+    pane_id: PaneId,
+    surface_cols: u16,
+    surface_rows: u16,
+) -> Option<(u16, u16)> {
+    tab_pane_inner_sizes_for_surface(
+        app,
+        terminal_runtimes,
+        workspace_index,
+        tab_index,
+        surface_cols,
+        surface_rows,
+    )?
+    .into_iter()
+    .find_map(|(id, w, h)| (id == pane_id).then_some((w, h)))
+}
+
+/// Whether `actual` already fits `wanted` with no overshoot and at most one
+/// cell of harmless undershoot on either axis.
+pub(crate) fn pane_inner_size_fits_without_overshoot(
+    actual: (u16, u16),
+    wanted: (u16, u16),
+) -> bool {
+    actual.0 <= wanted.0
+        && wanted.0 - actual.0 <= 1
+        && actual.1 <= wanted.1
+        && wanted.1 - actual.1 <= 1
+}
+
+/// Solves for the tab surface dimensions `(surface_cols, surface_rows)` that
+/// place `pane_id`'s inner terminal rect on `wanted_cols x wanted_rows` (or
+/// the tightest non-overshooting size), preferring balanced split dimensions
+/// when multiple surface sizes map `pane_id` to the exact target.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn surface_size_for_pane_inner_size(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    workspace_index: usize,
+    tab_index: usize,
+    pane_id: PaneId,
+    wanted_cols: u16,
+    wanted_rows: u16,
+    fallback: (u16, u16),
+    max_dim: u16,
+    max_cells: u32,
+) -> Option<(u16, u16)> {
+    if wanted_cols == 0 || wanted_rows == 0 || max_dim == 0 {
+        return None;
+    }
+    let fb_cols = fallback.0.clamp(1, max_dim);
+    let fb_rows = fallback.1.clamp(1, max_dim);
+    let probe_rows = fb_rows.max(wanted_rows).max(64).min(max_dim);
+    let probe_cols = fb_cols.max(wanted_cols).max(64).min(max_dim);
+
+    let solve_axis = |wanted: u16, eval: &dyn Fn(u16) -> Option<(u16, u16)>| -> Option<u16> {
+        let mut lo: u16 = 1;
+        let mut hi: u16 = max_dim;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if eval(mid)?.0 >= wanted {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        let (at_lo, _) = eval(lo)?;
+        if at_lo > wanted && lo > 1 {
+            return Some(lo - 1);
+        }
+        if at_lo != wanted {
+            return Some(lo);
+        }
+        // Multiple surface sizes can yield the exact same `wanted` size for
+        // `pane_id` in a split (e.g. odd vs even split widths). Prefer the
+        // largest exact match that does not push sibling panes above `wanted`,
+        // falling back to `lo` when siblings already exceed `wanted`.
+        let mut best_balanced = None;
+        let scan_end = lo.saturating_add(16).min(max_dim);
+        for candidate in lo..=scan_end {
+            let Some((target_val, max_other)) = eval(candidate) else {
+                break;
+            };
+            if target_val != wanted {
+                break;
+            }
+            if max_other <= wanted {
+                best_balanced = Some(candidate);
+            }
+        }
+        Some(best_balanced.unwrap_or(lo))
+    };
+
+    let solved_cols = solve_axis(wanted_cols, &|cols| {
+        let sizes = tab_pane_inner_sizes_for_surface(
+            app,
+            terminal_runtimes,
+            workspace_index,
+            tab_index,
+            cols,
+            probe_rows,
+        )?;
+        let target = sizes
+            .iter()
+            .find_map(|&(id, w, _)| (id == pane_id).then_some(w))?;
+        let max_other = sizes
+            .iter()
+            .filter_map(|&(id, w, _)| (id != pane_id).then_some(w))
+            .max()
+            .unwrap_or(0);
+        Some((target, max_other))
+    })?;
+    let solved_rows = solve_axis(wanted_rows, &|rows| {
+        let sizes = tab_pane_inner_sizes_for_surface(
+            app,
+            terminal_runtimes,
+            workspace_index,
+            tab_index,
+            probe_cols,
+            rows,
+        )?;
+        let target = sizes
+            .iter()
+            .find_map(|&(id, _, h)| (id == pane_id).then_some(h))?;
+        let max_other = sizes
+            .iter()
+            .filter_map(|&(id, _, h)| (id != pane_id).then_some(h))
+            .max()
+            .unwrap_or(0);
+        Some((target, max_other))
+    })?;
+
+    if u32::from(solved_cols) * u32::from(solved_rows) > max_cells {
+        return None;
+    }
+    pane_inner_size_for_surface(
+        app,
+        terminal_runtimes,
+        workspace_index,
+        tab_index,
+        pane_id,
+        solved_cols,
+        solved_rows,
+    )?;
+    Some((solved_cols, solved_rows))
+}
+
 fn ranges_overlap(a_start: u16, a_len: u16, b_start: u16, b_len: u16) -> bool {
     a_start < b_start.saturating_add(b_len) && b_start < a_start.saturating_add(a_len)
 }

@@ -54,7 +54,11 @@ use crate::server::client_shell::{
     render_pane_surface as render_client_shell_pane_surface,
     snapshot_with_completions as client_shell_snapshot,
 };
-use crate::server::client_transport::ServerEvent;
+#[cfg(test)]
+use crate::server::client_transport::ClientShellConnectScope;
+use crate::server::client_transport::{
+    ServerEvent, MAX_CLIENT_SHELL_CELLS, MAX_CLIENT_SHELL_DIMENSION,
+};
 use crate::server::clients::{
     latest_shell_client, render_targets, terminal_stream_client_ids, ClientConnection,
     ClientConnectionMode, ClientShellInputTarget, DeferredRender,
@@ -210,6 +214,10 @@ pub struct HeadlessServer {
     foreground_client_id: Option<u64>,
     /// Ephemeral shell connection controlling PTY geometry for each stable tab id.
     tab_geometry_controllers: HashMap<String, u64>,
+    /// Last applied surface size for each stable tab id, so reattaching scoped
+    /// clients preserve the tab's existing equilibrium without triggering
+    /// unnecessary PTY resizes.
+    tab_last_surface_size: HashMap<String, (u16, u16)>,
     /// Stable tab id whose viewers may see and interact with the one terminal popup.
     popup_owner_tab_id: Option<String>,
     /// Process-local identity used to reject shell replacements from an earlier server boot.
@@ -367,6 +375,7 @@ impl HeadlessServer {
             next_client_id: 1,
             foreground_client_id: None,
             tab_geometry_controllers: HashMap::new(),
+            tab_last_surface_size: HashMap::new(),
             popup_owner_tab_id: None,
             client_shell_boot_id: format!(
                 "{}-{}",
@@ -1979,6 +1988,7 @@ impl HeadlessServer {
                 surface_reuse,
                 surface_delta,
                 surface_scroll,
+                connect_scope,
                 writer,
             } => {
                 if self.handoff_in_progress {
@@ -1994,17 +2004,117 @@ impl HeadlessServer {
                     }
                     return false;
                 }
+                self.app.ensure_default_workspace();
+                let resolved_initial_pane =
+                    connect_scope
+                        .initial_pane_id
+                        .as_deref()
+                        .and_then(|pane_id| {
+                            let (workspace_index, runtime_pane_id) =
+                                self.app.parse_pane_id(pane_id)?;
+                            let tab_index = self
+                                .app
+                                .state
+                                .workspaces
+                                .get(workspace_index)?
+                                .find_tab_index_for_pane(runtime_pane_id)?;
+                            Some((workspace_index, tab_index, runtime_pane_id))
+                        });
+                let (resolved_cols, resolved_rows) =
+                    match (resolved_initial_pane, connect_scope.initial_pane_size) {
+                        (Some((ws_idx, tab_idx, runtime_pane_id)), Some(wanted)) => {
+                            let tab_id = self.app.public_tab_id(ws_idx, tab_idx);
+                            let controller_fit = tab_id
+                                .as_deref()
+                                .and_then(|tab_id| {
+                                    self.tab_geometry_controllers.get(tab_id).copied()
+                                })
+                                .and_then(|controller_id| self.clients.get(&controller_id))
+                                .and_then(|controller| {
+                                    let (ctrl_cols, ctrl_rows) = controller.terminal_size;
+                                    let inner = crate::ui::pane_inner_size_for_surface(
+                                        &self.app.state,
+                                        &self.app.terminal_runtimes,
+                                        ws_idx,
+                                        tab_idx,
+                                        runtime_pane_id,
+                                        ctrl_cols,
+                                        ctrl_rows,
+                                    )?;
+                                    crate::ui::pane_inner_size_fits_without_overshoot(
+                                        inner,
+                                        (wanted.cols, wanted.rows),
+                                    )
+                                    .then_some((ctrl_cols, ctrl_rows))
+                                });
+                            let remembered_fit = tab_id
+                                .as_deref()
+                                .and_then(|tab_id| self.tab_last_surface_size.get(tab_id).copied())
+                                .and_then(|(rem_cols, rem_rows)| {
+                                    let inner = crate::ui::pane_inner_size_for_surface(
+                                        &self.app.state,
+                                        &self.app.terminal_runtimes,
+                                        ws_idx,
+                                        tab_idx,
+                                        runtime_pane_id,
+                                        rem_cols,
+                                        rem_rows,
+                                    )?;
+                                    if inner == (wanted.cols, wanted.rows) {
+                                        return Some((rem_cols, rem_rows));
+                                    }
+                                    if !crate::ui::pane_inner_size_fits_without_overshoot(
+                                        inner,
+                                        (wanted.cols, wanted.rows),
+                                    ) {
+                                        return None;
+                                    }
+                                    let current_runtime_size = self
+                                        .app
+                                        .state
+                                        .runtime_for_pane_in_workspace(
+                                            &self.app.terminal_runtimes,
+                                            ws_idx,
+                                            runtime_pane_id,
+                                        )
+                                        .map(|rt| {
+                                            let (rows, cols) = rt.current_size();
+                                            (cols, rows)
+                                        });
+                                    (current_runtime_size == Some(inner))
+                                        .then_some((rem_cols, rem_rows))
+                                });
+                            controller_fit
+                                .or(remembered_fit)
+                                .or_else(|| {
+                                    crate::ui::surface_size_for_pane_inner_size(
+                                        &self.app.state,
+                                        &self.app.terminal_runtimes,
+                                        ws_idx,
+                                        tab_idx,
+                                        runtime_pane_id,
+                                        wanted.cols,
+                                        wanted.rows,
+                                        (surface_cols, surface_rows),
+                                        MAX_CLIENT_SHELL_DIMENSION,
+                                        MAX_CLIENT_SHELL_CELLS,
+                                    )
+                                })
+                                .unwrap_or((surface_cols, surface_rows))
+                        }
+                        _ => (surface_cols, surface_rows),
+                    };
                 info!(
                     client_id,
-                    cols = surface_cols,
-                    rows = surface_rows,
+                    cols = resolved_cols,
+                    rows = resolved_rows,
                     cell_width_px,
                     cell_height_px,
                     surface_active,
+                    tab_scoped_geometry = connect_scope.tab_scoped_geometry,
                     render_encoding = ?protocol::RenderEncoding::SemanticFrame,
                     "client connected"
                 );
-                self.app.ensure_default_workspace();
                 let first_app_client = self.app_client_count() == 0;
                 let last_activity = self.allocate_activity_stamp();
                 let observed = crate::kitty_graphics::HostCellSize {
@@ -2013,7 +2123,7 @@ impl HeadlessServer {
                 };
                 let mut connection = ClientConnection::new_with_mode(
                     ClientConnectionMode::ClientShell,
-                    (surface_cols, surface_rows),
+                    (resolved_cols, resolved_rows),
                     observed,
                     last_activity,
                     protocol::RenderEncoding::SemanticFrame,
@@ -2024,6 +2134,7 @@ impl HeadlessServer {
                 connection.shell_uses_endpoint_keybindings = endpoint_keybindings;
                 connection.shell_mouse_capture = mouse_capture;
                 connection.shell_surface_active = surface_active;
+                connection.shell_tab_scoped_geometry = connect_scope.tab_scoped_geometry;
                 connection.render_state.enable_surface_reuse(surface_reuse);
                 connection.render_state.enable_surface_delta(surface_delta);
                 connection
@@ -2035,15 +2146,28 @@ impl HeadlessServer {
                 } else {
                     self.server_config_diagnostic_without_keybindings.as_deref()
                 };
+                let initial_location_override =
+                    resolved_initial_pane.and_then(|(ws_idx, tab_idx, _)| {
+                        let tab_id = self.app.public_tab_id(ws_idx, tab_idx)?;
+                        let workspace_id = self.app.public_workspace_id(ws_idx);
+                        let topology = self.client_shell_topology();
+                        let mut location = crate::server::clients::ClientShellLocation {
+                            focused_workspace_id: topology.focused_workspace_id,
+                            active_tab_ids: topology.active_tab_ids,
+                        };
+                        location.focus_tab(workspace_id, tab_id);
+                        Some(location)
+                    });
                 let (seed_snapshot, completion_projection) = client_shell_snapshot(
                     &self.app,
                     &self.client_shell_boot_id,
                     connection.shell_projection_revision,
                     config_diagnostic,
-                    None,
+                    initial_location_override.as_ref(),
                 );
-                let location =
-                    crate::server::clients::ClientShellLocation::from_snapshot(&seed_snapshot);
+                let location = initial_location_override.unwrap_or_else(|| {
+                    crate::server::clients::ClientShellLocation::from_snapshot(&seed_snapshot)
+                });
                 let agent_view = self.app.state.agent_view_override.clone();
                 let projection_message = match agent_view.as_ref() {
                     Some(view) => match crate::protocol::endpoint::agent_view_projection_message(
