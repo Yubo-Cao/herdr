@@ -341,6 +341,43 @@ pub(crate) const fn capabilities() -> PlatformCapabilities {
 }
 
 #[cfg(not(target_os = "linux"))]
+mod unsupported_pane_sleep {
+    use std::io;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct PaneCpuSample;
+    #[derive(Debug)]
+    pub(crate) struct PaneProcessTree;
+    #[derive(Debug)]
+    pub(crate) struct FrozenPaneProcesses;
+
+    fn unsupported() -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, "pane sleep requires Linux")
+    }
+
+    impl PaneProcessTree {
+        #[cfg(unix)]
+        pub(crate) fn open(_: u32, _: i32) -> io::Result<Self> {
+            Err(unsupported())
+        }
+        pub(crate) fn sample(&self) -> io::Result<PaneCpuSample> {
+            Err(unsupported())
+        }
+        pub(crate) fn freeze(&self, _: &PaneCpuSample, _: bool) -> io::Result<FrozenPaneProcesses> {
+            Err(unsupported())
+        }
+    }
+
+    impl FrozenPaneProcesses {
+        pub(crate) fn wake(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}
+#[cfg(not(target_os = "linux"))]
+pub(crate) use unsupported_pane_sleep::{FrozenPaneProcesses, PaneCpuSample, PaneProcessTree};
+
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn prepare_agent_memory_controller() -> Result<bool, String> {
     Ok(false)
 }
