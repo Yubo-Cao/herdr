@@ -256,6 +256,19 @@ mod tests {
         );
 
         assert_eq!(
+            actual.remove("pane.sleep").as_deref(),
+            Some("0632a9096ac344505570e2b3b0bbef42b164a121c4ca46e5ff3e6adcdad5d61e")
+        );
+        assert_eq!(
+            actual.remove("pane.wake").as_deref(),
+            Some("ed4d6cedee2e766aa011c814eb5d051a5e6166ac68c6b38cf8584498776c8c85")
+        );
+        assert_eq!(
+            actual.remove("pane.set_auto_sleep").as_deref(),
+            Some("33576cfe1f72de469674a0e85975e983fc11a0bf8d90bedd2ee6fc52d417e1c6")
+        );
+
+        assert_eq!(
             actual, expected,
             "an existing endpoint method changed shape; add load-bearing behavior as a new advertised method or explicitly gate new fields"
         );

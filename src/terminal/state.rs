@@ -137,6 +137,8 @@ struct RecentAgentProcessExit {
 /// pane/view state no longer owns terminal identity, cwd, labels, or agent
 /// metadata.
 pub struct TerminalState {
+    pub(crate) sleeping: bool,
+    pub(crate) auto_sleep: bool,
     pub id: TerminalId,
     pub cwd: PathBuf,
     pub detected_agent: Option<Agent>,
@@ -180,6 +182,8 @@ pub struct TerminalState {
 impl TerminalState {
     pub fn new(id: TerminalId, cwd: PathBuf) -> Self {
         Self {
+            sleeping: false,
+            auto_sleep: true,
             id,
             cwd,
             detected_agent: None,
@@ -2342,6 +2346,7 @@ impl TerminalState {
     }
 
     pub fn clear_agent_runtime_identity_after_respawn(&mut self) {
+        self.sleeping = false;
         self.detected_agent = None;
         self.fallback_state = AgentState::Unknown;
         self.fallback_visible_blocker = false;

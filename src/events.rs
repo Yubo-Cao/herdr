@@ -76,13 +76,24 @@ pub(crate) struct WorktreeReadData {
 /// An event from a background task to the main loop.
 #[derive(Debug)]
 pub enum AppEvent {
+    PaneCpuSampled {
+        pane_id: PaneId,
+        ticket: u64,
+        observation: crate::pane::sleep::CpuObservation,
+    },
+    PaneSleepChanged {
+        pane_id: PaneId,
+    },
     /// A pane's child process exited.
     PaneDied {
         pane_id: PaneId,
         exit_reason: crate::platform::ChildExitReason,
     },
     /// A worktree-removal runtime could not be restored normally.
-    WorktreeRuntimeRestoreFailed { pane_id: PaneId, operation_id: u64 },
+    WorktreeRuntimeRestoreFailed {
+        pane_id: PaneId,
+        operation_id: u64,
+    },
     /// Process detection identified an agent before its screen state was confirmed.
     AgentProcessDetected {
         pane_id: PaneId,
@@ -96,7 +107,10 @@ pub enum AppEvent {
         notice: crate::agent_resources::AgentMemoryNotice,
     },
     /// The current Codex input screen is visible during managed startup.
-    CodexPromptObserved { pane_id: PaneId, ready: bool },
+    CodexPromptObserved {
+        pane_id: PaneId,
+        ready: bool,
+    },
     /// Fallback detector state changed in a pane.
     StateChanged {
         pane_id: PaneId,
@@ -181,10 +195,15 @@ pub enum AppEvent {
     },
     /// A pane child emitted one or more executable BEL characters.
     /// The host-facing process forwards them to its outer terminal.
-    TerminalBell { pane_id: PaneId, count: u16 },
+    TerminalBell {
+        pane_id: PaneId,
+        count: u16,
+    },
     /// A pane child emitted a valid OSC 52 clipboard write. The main loop
     /// re-emits it through herdr's own clipboard writer.
-    ClipboardWrite { content: Vec<u8> },
+    ClipboardWrite {
+        content: Vec<u8>,
+    },
     /// A pane child reported its shell current directory through terminal
     /// metadata such as OSC 7.
     TerminalCwdReported {

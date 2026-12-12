@@ -236,6 +236,8 @@ fn reply_to_probe(request: ApiRequestMessage) {
                 tokens: Default::default(),
                 agent_session: None,
                 scroll: None,
+                sleeping: false,
+                auto_sleep: true,
                 memory_incident: None,
                 revision: 0,
             },

@@ -174,6 +174,29 @@ impl App {
         encode_success(id, ResponseResult::PaneInfo { pane })
     }
 
+    pub(super) fn handle_pane_sleep_control(
+        &mut self,
+        id: String,
+        target: String,
+        action: impl FnOnce(&mut App, PaneId) -> std::io::Result<()>,
+    ) -> String {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&target) else {
+            return pane_not_found(id, &target);
+        };
+        if let Err(err) = action(self, pane_id) {
+            let code = match err.kind() {
+                std::io::ErrorKind::WouldBlock => "pane_sleep_pending",
+                std::io::ErrorKind::Unsupported => "pane_sleep_unsupported",
+                _ => "pane_sleep_control_failed",
+            };
+            return encode_error(id, code, err.to_string());
+        }
+        match self.pane_info(ws_idx, pane_id) {
+            Some(pane) => encode_success(id, ResponseResult::PaneInfo { pane }),
+            None => pane_not_found(id, &target),
+        }
+    }
+
     pub(super) fn handle_pane_clear(&mut self, id: String, target: PaneTarget) -> String {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&target.pane_id) else {
             return pane_not_found(id, &target.pane_id);
@@ -496,6 +519,7 @@ impl App {
             return pane_not_found(id, &target.pane_id);
         };
 
+        self.wake_pane_on_focus(ws_idx, pane_id);
         self.state.focus_pane_in_workspace(ws_idx, pane_id);
         self.state.mark_active_tab_seen();
         self.state.mode = crate::app::Mode::Terminal;
@@ -2492,6 +2516,59 @@ mod tests {
         let pane_id = app.state.workspaces[0].tabs[0].root_pane;
         let public_pane_id = app.public_pane_id(0, pane_id).unwrap();
         (app, public_pane_id)
+    }
+
+    #[tokio::test]
+    async fn pane_sleep_policy_is_visible_in_toggle_response_snapshot_and_update_event() {
+        let (mut app, target) = app_with_test_workspace();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0]
+            .terminal_id(pane_id)
+            .unwrap()
+            .clone();
+        let (runtime, _rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_capacity(80, 24, 4);
+        app.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+        let initial = app.event_hub.current_sequence();
+        let request = serde_json::from_value(serde_json::json!({
+            "id": "toggle",
+            "method": "pane.set_auto_sleep",
+            "params": { "pane_id": target, "enabled": false }
+        }))
+        .unwrap();
+        let response = app.handle_api_request(request);
+        let response: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::PaneInfo { pane } = response.result else {
+            panic!("expected pane info")
+        };
+        assert!(!pane.sleeping && !pane.auto_sleep);
+
+        let snapshot = app.session_metadata_snapshot();
+        assert!(!snapshot.panes[0].auto_sleep);
+        assert!(!snapshot.agents[0].auto_sleep);
+        assert!(app.event_hub.events_after(initial).iter().any(|(_, event)| {
+            matches!(&event.data, EventData::PaneUpdated { pane } if pane.pane_id == target && !pane.auto_sleep)
+        }));
+
+        app.state.terminals.get_mut(&terminal_id).unwrap().sleeping = true;
+        // A wake notification can follow a metadata query in a busy event queue.
+        assert!(!app.pane_metadata(0, pane_id).unwrap().sleeping);
+        let _runtime = app.terminal_runtimes.remove(&terminal_id).unwrap();
+        let snapshot = app.session_metadata_snapshot();
+        assert!(snapshot.panes[0].sleeping && snapshot.agents[0].sleeping);
+
+        // Snapshots from older servers carry neither sleep field.
+        let mut old = serde_json::to_value(snapshot).unwrap();
+        for kind in ["panes", "agents"] {
+            let entry = old[kind][0].as_object_mut().unwrap();
+            entry.remove("sleeping");
+            entry.remove("auto_sleep");
+        }
+        let old: crate::api::schema::SessionSnapshot = serde_json::from_value(old).unwrap();
+        assert!(old.panes[0].auto_sleep && old.agents[0].auto_sleep);
+        assert!(!old.panes[0].sleeping && !old.agents[0].sleeping);
     }
 
     #[test]

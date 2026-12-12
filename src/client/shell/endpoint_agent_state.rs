@@ -9,6 +9,7 @@ pub(super) struct EndpointAgentPresentation {
     acknowledged: HashMap<String, u64>,
     completed: HashMap<String, u64>,
     working: HashSet<String>,
+    sleeping_panes: std::collections::BTreeSet<String>,
     pending_completions: Option<(
         Option<u64>,
         crate::protocol::endpoint::EndpointAgentCompletions,
@@ -68,15 +69,21 @@ impl EndpointAgentPresentation {
             .retain(|pane_id, _| pane_ids.contains(pane_id.as_str()));
         self.working
             .retain(|pane_id| pane_ids.contains(pane_id.as_str()));
-        let completions = self
+        let projection = self
             .pending_completions
-            .take()
+            .as_ref()
             .filter(|(received_generation, projection)| {
                 *received_generation == generation
                     && projection.boot_id == snapshot.boot_id
                     && projection.revision == snapshot.revision
             })
-            .map(|(_, projection)| projection.completions);
+            .map(|(_, projection)| projection);
+        if let Some(projection) = projection {
+            self.sleeping_panes.clone_from(&projection.sleeping_panes);
+        } else {
+            self.sleeping_panes.clear();
+        }
+        let completions = projection.map(|projection| &projection.completions);
         for agent in &mut snapshot.agents {
             match agent.agent_status {
                 AgentStatus::Working => {
@@ -88,7 +95,7 @@ impl EndpointAgentPresentation {
                 }
                 AgentStatus::Idle | AgentStatus::Done => {
                     let observed_work = self.working.remove(&agent.pane_id);
-                    let completed = completions.as_ref().map_or_else(
+                    let completed = completions.map_or_else(
                         || {
                             observed_work
                                 || self.completed.get(&agent.pane_id)
@@ -151,6 +158,10 @@ impl EndpointAgentPresentation {
             project_aggregate_status(snapshot);
         }
         changed
+    }
+
+    pub(super) fn sleeping(&self, pane_id: &str) -> bool {
+        self.sleeping_panes.contains(pane_id)
     }
 
     pub(super) fn seen(&self, agent: &ClientShellAgent) -> bool {
@@ -298,11 +309,30 @@ mod tests {
         EndpointAgentCompletions {
             boot_id: boot.into(),
             revision,
+            sleeping_panes: Default::default(),
             completions: seq
                 .map(|seq| ("agent-pane".into(), seq))
                 .into_iter()
                 .collect(),
         }
+    }
+
+    #[test]
+    fn sleeping_is_scoped_to_the_matching_connection_boot_and_revision() {
+        let mut presentation = EndpointAgentPresentation::default();
+        let mut current = snapshot(AgentStatus::Idle, 4, 1);
+        let mut projection = completions(&current.boot_id, 1, None);
+        projection.sleeping_panes.insert("agent-pane".into());
+        presentation.receive_completions(Some(1), projection);
+        presentation.project_snapshot_for_generation(&mut current, Some(1));
+        assert!(presentation.sleeping("agent-pane"));
+        presentation.project_snapshot_for_generation(&mut current, Some(1));
+        assert!(presentation.sleeping("agent-pane"));
+        presentation.project_snapshot_for_generation(&mut current, Some(2));
+        assert!(!presentation.sleeping("agent-pane"));
+        current.revision += 1;
+        presentation.project_snapshot_for_generation(&mut current, Some(1));
+        assert!(!presentation.sleeping("agent-pane"));
     }
 
     #[test]

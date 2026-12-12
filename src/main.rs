@@ -409,6 +409,15 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # [ui.sound.agents]
 # droid = "off"
 
+[pane_sleep]
+# Automatically stop idle Linux agent process trees after this many CPU-quiet seconds.
+# enabled = true
+# sleep_after = 900
+# Detected agent labels to leave awake automatically.
+# exclude_agents = []
+# Ask Linux to reclaim private pages after stopping the tree (requires permission).
+# pageout = false
+
 [session]
 # Resume supported AI-agent panes into their native conversation sessions after
 # a Herdr server restart. Requires official integrations that report session refs.

@@ -196,6 +196,18 @@ fn status_icon(
     }
 }
 
+fn pane_status_icon(
+    sleeping: bool,
+    status: crate::api::schema::AgentStatus,
+    style: crate::config::StatusIndicatorStyle,
+) -> &'static str {
+    if sleeping {
+        "z"
+    } else {
+        status_icon(status, style)
+    }
+}
+
 fn status_dot(status: crate::api::schema::AgentStatus) -> &'static str {
     status_icon(status, crate::config::StatusIndicatorStyle::Dots)
 }

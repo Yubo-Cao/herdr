@@ -357,6 +357,14 @@ impl App {
             terminal_title_stripped: terminal.terminal_title_stripped(),
             display_agent: presentation.display_agent,
             agent_status: pane_agent_status(terminal.state, pane.seen),
+            // Input resumes synchronously. Its notification can still be queued
+            // when another client reads the pane on a busy server.
+            sleeping: terminal.sleeping
+                && self
+                    .terminal_runtimes
+                    .get(&terminal.id)
+                    .is_none_or(|runtime| runtime.sleep_control().sleeping()),
+            auto_sleep: terminal.auto_sleep,
             memory_incident: terminal.memory_incident.map(|incident| {
                 crate::api::schema::PaneMemoryIncident {
                     processes: incident.processes,

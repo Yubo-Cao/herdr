@@ -30,6 +30,7 @@ mod cursor;
 mod input;
 mod kitty_keyboard;
 mod osc;
+pub(crate) mod sleep;
 mod state;
 mod terminal;
 mod xtgettcap;
@@ -958,6 +959,7 @@ fn spawn_basic_detection_task(
     resource_controller: Arc<crate::agent_resources::PaneResourceController>,
     self_reported_agent_active: Arc<AtomicBool>,
     state_events: mpsc::Sender<AppEvent>,
+    detector_pause: Arc<sleep::DetectorPause>,
     render_notify: Arc<Notify>,
     render_dirty: Arc<RenderSignal>,
 ) -> (
@@ -1029,6 +1031,7 @@ fn spawn_basic_detection_task(
                 }
             }
 
+            detector_pause.wait_while_paused().await;
             let now = std::time::Instant::now();
             let suppressed_agent = active_pending_release(&pending_release_for_task, now);
             if suppressed_agent.is_none() && release_was_active {
@@ -1535,6 +1538,7 @@ async fn run_terminal_compression_task(
 /// Dropping this aborts async tasks and closes the PTY. An already-running bounded
 /// compression step may finish before releasing its terminal reference.
 pub struct PaneRuntime {
+    pub(crate) sleep: sleep::PaneSleep,
     pane_id: PaneId,
     terminal: Arc<PaneTerminal>,
     io: PaneRuntimeIo,
@@ -1782,6 +1786,9 @@ impl Drop for PaneRuntime {
             handle.abort();
         }
         self.compression.abort();
+        if let Err(err) = self.sleep.configure(None) {
+            warn!(pane = self.pane_id.raw(), %err, "failed to wake pane during shutdown");
+        }
         self.io.shutdown();
         if !self.preserve_processes_on_drop {
             shutdown_pane_processes(
@@ -2312,6 +2319,9 @@ impl PaneRuntime {
             handle.abort();
         }
         self.compression.abort();
+        if let Err(err) = self.sleep.configure(None) {
+            warn!(pane = self.pane_id.raw(), %err, "failed to wake pane during shutdown");
+        }
         self.io.shutdown();
         shutdown_pane_processes(
             self.pane_id,
@@ -2606,6 +2616,12 @@ impl PaneRuntime {
         use std::os::fd::FromRawFd;
 
         let master_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(master_fd) };
+        let tree = crate::platform::PaneProcessTree::open(
+            child_pid,
+            std::os::fd::AsRawFd::as_raw_fd(&master_fd),
+        )
+        .ok();
+        let sleep = sleep::PaneSleep::new(pane_id, tree, events.clone());
 
         let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
         let mut terminal = crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes)
@@ -2741,11 +2757,13 @@ impl PaneRuntime {
             resource_controller.clone(),
             self_reported_agent_active.clone(),
             events,
+            sleep.detector_pause.clone(),
             render_notify.clone(),
             render_dirty.clone(),
         );
 
         Ok(Self {
+            sleep,
             pane_id,
             terminal,
             io,
@@ -2814,6 +2832,19 @@ impl PaneRuntime {
         let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
             .inspect_err(|err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"))?;
 
+        // Pin the root while its wait handle still owns its PID. Verify the
+        // session on the actual PTY before allowing any future process signals.
+        #[cfg(unix)]
+        let tree = spawned.child.process_id().and_then(|pid| {
+            crate::platform::PaneProcessTree::open(
+                pid,
+                std::os::fd::AsRawFd::as_raw_fd(&spawned.master_fd),
+            )
+            .ok()
+        });
+        #[cfg(windows)]
+        let tree = None;
+        let sleep = sleep::PaneSleep::new(pane_id, tree, events.clone());
         // --- Child watcher task ---
         let child_pid = Arc::new(AtomicU32::new(0));
         let reported_cwd = Arc::new(Mutex::new(None));
@@ -2949,6 +2980,7 @@ impl PaneRuntime {
             let text_content_seq = content_seq.clone();
             let detection_content_seq = detection_content_seq.clone();
             let full_lifecycle_authority_active_for_task = full_lifecycle_authority_active.clone();
+            let detector_pause = sleep.detector_pause.clone();
             let resource_controller_for_task = resource_controller.clone();
             let self_reported_agent_active_for_task = self_reported_agent_active.clone();
             let render_notify = render_notify.clone();
@@ -3033,6 +3065,7 @@ impl PaneRuntime {
                         }
                     }
 
+                    detector_pause.wait_while_paused().await;
                     let now = Instant::now();
                     let suppressed_agent = active_pending_release(&pending_release_for_task, now);
                     if suppressed_agent.is_none() && release_was_active {
@@ -3387,6 +3420,7 @@ impl PaneRuntime {
         };
 
         Ok(Self {
+            sleep,
             pane_id,
             terminal,
             io,
@@ -3790,7 +3824,22 @@ impl PaneRuntime {
         self.terminal.encode_terminal_key(key)
     }
 
+    pub(crate) fn input_drained(&self) -> bool {
+        match &self.io {
+            #[cfg(unix)]
+            PaneRuntimeIo::Actor(actor) => actor.input_drained(),
+            #[cfg(windows)]
+            PaneRuntimeIo::Actor(_) => false,
+            #[cfg(test)]
+            PaneRuntimeIo::TestChannel { .. } => true,
+        }
+    }
+
     pub fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        if let Err(err) = self.sleep.wake() {
+            warn!(pane = self.pane_id.raw(), %err, "could not wake pane for input");
+            return Err(mpsc::error::TrySendError::Closed(bytes));
+        }
         self.io.try_send_bytes(bytes)
     }
 
@@ -3816,6 +3865,7 @@ impl PaneRuntime {
         delay: std::time::Duration,
         deadline: Option<std::time::Instant>,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
+        self.sleep.wake()?;
         self.io
             .queue_user_input_submission(text, enter, delay, deadline)
     }
@@ -4060,6 +4110,7 @@ impl PaneRuntime {
             self.resource_controller.clone(),
             self.self_reported_agent_active.clone(),
             events,
+            self.sleep.detector_pause.clone(),
             Arc::new(Notify::new()),
             Arc::new(RenderSignal::new()),
         );
@@ -4191,6 +4242,7 @@ impl PaneRuntime {
 
         (
             Self {
+                sleep: sleep::PaneSleep::new(pane_id, None, mpsc::channel(1).0),
                 pane_id,
                 terminal,
                 io: PaneRuntimeIo::TestChannel {
@@ -5563,6 +5615,7 @@ mod tests {
         ));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
+            sleep: sleep::PaneSleep::new(pane_id, None, mpsc::channel(1).0),
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
@@ -5608,6 +5661,7 @@ mod tests {
         ));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
         let runtime = PaneRuntime {
+            sleep: sleep::PaneSleep::new(pane_id, None, mpsc::channel(1).0),
             self_reported_agent_active: Arc::new(AtomicBool::new(false)),
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),

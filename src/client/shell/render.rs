@@ -293,6 +293,7 @@ pub(super) fn render_shell(
                 layout.sidebar,
                 snapshot,
                 config,
+                state.endpoints.first().map(|ep| &ep.agent_presentation),
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),

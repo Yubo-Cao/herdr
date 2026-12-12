@@ -708,7 +708,17 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
         ],
     );
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
-    state.set_snapshot(Box::new(projected));
+    state.set_endpoint_agent_completions(
+        &ClientEndpointId::Local,
+        1,
+        crate::protocol::endpoint::EndpointAgentCompletions {
+            boot_id: projected.boot_id.clone(),
+            revision: projected.revision,
+            completions: Default::default(),
+            sleeping_panes: ["pane_1".to_owned()].into(),
+        },
+    );
+    state.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 1, Box::new(projected));
     state.set_pane_surface(surface());
 
     let frame = state.compose(106, 30).expect("agent sidebar frame");
@@ -722,6 +732,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    assert!(text.contains("z sleeping"), "frame: {text}");
     assert!(text.contains("× needs input"), "frame: {text}");
     assert!(text.contains("pi two"), "frame: {text}");
     assert!(text.contains("waiting for"), "frame: {text}");
@@ -786,6 +797,15 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
         .find(|(_, pane_id)| pane_id == "pane_2")
         .expect("blocked compact agent")
         .0;
+    let sleeping = state
+        .hits
+        .agents
+        .iter()
+        .find(|(_, id)| id == "pane_1")
+        .unwrap()
+        .0;
+    let icon = sleeping.y as usize * compact.width as usize + sleeping.x as usize + 2;
+    assert_eq!(compact.cells[icon].symbol, "z");
     let row_start = blocked.y as usize * compact.width as usize + blocked.x as usize;
     assert_ne!(compact.cells[row_start].fg, compact.cells[row_start + 2].fg);
     assert_eq!(compact.cells[row_start].bg, compact.cells[row_start + 2].bg);

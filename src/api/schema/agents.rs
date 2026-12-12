@@ -249,6 +249,12 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_cwd: Option<String>,
     pub revision: u64,
+    /// Whether Herdr has suspended this pane's process tree.
+    #[serde(default)]
+    pub sleeping: bool,
+    /// Whether automatic sleep is enabled for this pane, subject to server policy.
+    #[serde(default = "super::common::default_true")]
+    pub auto_sleep: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

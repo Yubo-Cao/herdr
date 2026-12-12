@@ -85,6 +85,7 @@ enum PtyIoControlCommand {
     BeginHandoff(std_mpsc::Sender<std::io::Result<()>>),
     DuplicateForHandoff(std_mpsc::Sender<std::io::Result<RawFd>>),
     ForegroundProcessGroup(std_mpsc::Sender<Option<u32>>),
+    InputDrained(std_mpsc::Sender<bool>),
     RollbackHandoff(std_mpsc::Sender<std::io::Result<()>>),
     ReleaseAfterCommit(std_mpsc::Sender<std::io::Result<()>>),
     Shutdown,
@@ -311,6 +312,19 @@ impl PtyIoActorHandle {
             .ok()?;
         self.wake_actor();
         reply_rx.recv_timeout(Duration::from_secs(1)).ok()?
+    }
+
+    pub(crate) fn input_drained(&self) -> bool {
+        let (tx, rx) = std_mpsc::channel();
+        if self
+            .control_tx
+            .send(PtyIoControlCommand::InputDrained(tx))
+            .is_err()
+        {
+            return false;
+        }
+        self.wake_actor();
+        rx.recv_timeout(Duration::from_millis(100)).unwrap_or(false)
     }
 
     pub(crate) fn rollback_handoff(&self) -> std::io::Result<()> {
@@ -692,6 +706,14 @@ impl PtyIoActorRunner {
                     ))
                 };
                 let _ = reply.send(result);
+            }
+            PtyIoControlCommand::InputDrained(reply) => {
+                let _ = reply.send(
+                    self.state == ActorState::Running
+                        && self.data_rx.is_empty()
+                        && self.active_submission.is_none()
+                        && self.pending_writes.is_empty(),
+                );
             }
             PtyIoControlCommand::ForegroundProcessGroup(reply) => {
                 let result =

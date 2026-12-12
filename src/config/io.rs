@@ -9,6 +9,7 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "experimental",
     "keys",
     "onboarding",
+    "pane_sleep",
     "remote",
     "resources",
     "server",
@@ -327,6 +328,14 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         &mut diagnostics,
         &mut invalid_sections,
         |section| config.resources = section,
+    );
+    load_live_section(
+        table,
+        "pane_sleep",
+        "pane sleep config",
+        &mut diagnostics,
+        &mut invalid_sections,
+        |section| config.pane_sleep = section,
     );
     load_live_section(
         table,
@@ -892,6 +901,34 @@ mod tests {
 
         std::env::remove_var(CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn pane_sleep_defaults_and_reload_policy() {
+        let defaults = Config::default().pane_sleep;
+        assert!(defaults.enabled);
+        assert_eq!(defaults.sleep_after, 900);
+        assert!(defaults.exclude_agents.is_empty());
+        assert!(!defaults.pageout);
+
+        let loaded = load_live_config_from_str(
+            r#"
+[pane_sleep]
+enabled = false
+sleep_after = 33
+exclude_agents = ["claude", "codex"]
+pageout = true
+"#,
+        )
+        .unwrap();
+        assert!(loaded.diagnostics.is_empty());
+        assert!(!loaded.config.pane_sleep.enabled);
+        assert_eq!(loaded.config.pane_sleep.sleep_after, 33);
+        assert_eq!(loaded.config.pane_sleep.exclude_agents, ["claude", "codex"]);
+        assert!(loaded.config.pane_sleep.pageout);
+
+        let broken = load_live_config_from_str("[pane_sleep]\nsleep_after = -1").unwrap();
+        assert_eq!(broken.invalid_sections, ["pane_sleep"]);
     }
 
     #[test]

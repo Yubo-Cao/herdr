@@ -60,6 +60,9 @@ pub struct EndpointAgentCompletions {
     pub boot_id: String,
     pub revision: u64,
     pub completions: std::collections::BTreeMap<String, u64>,
+    /// Optional agent presentation metadata paired with the same snapshot revision.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub sleeping_panes: std::collections::BTreeSet<String>,
 }
 
 fn default_true() -> bool {

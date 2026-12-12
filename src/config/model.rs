@@ -290,6 +290,30 @@ pub struct ResourceConfig {
     pub memory_warn_percent: u8,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PaneSleepConfig {
+    /// Enable automatic sleep for idle Linux agent panes.
+    pub enabled: bool,
+    /// Continuous agent and process inactivity required, in seconds.
+    pub sleep_after: u64,
+    /// Detected agent names that should always stay awake.
+    pub exclude_agents: Vec<String>,
+    /// Request best-effort pageout of the frozen processes.
+    pub pageout: bool,
+}
+
+impl Default for PaneSleepConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sleep_after: 900,
+            exclude_agents: Vec::new(),
+            pageout: false,
+        }
+    }
+}
+
 impl Default for ResourceConfig {
     fn default() -> Self {
         Self {
@@ -349,6 +373,7 @@ pub struct Config {
     pub terminal: TerminalConfig,
     pub session: SessionConfig,
     pub resources: ResourceConfig,
+    pub pane_sleep: PaneSleepConfig,
     pub server: ServerConfig,
     pub update: UpdateConfig,
     pub keys: KeysConfig,

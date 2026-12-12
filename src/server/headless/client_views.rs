@@ -166,6 +166,10 @@ impl HeadlessServer {
         let Some(target) = self.default_shell_target() else {
             return;
         };
+        if let Some(focus) = self.focus_target_for_surface(target) {
+            self.app
+                .wake_pane_on_focus(focus.workspace_index, focus.pane_id);
+        }
         let workspace_id = self.app.public_workspace_id(target.workspace_index);
         let Some(tab_id) = self.tab_id_for_target(target) else {
             return;
@@ -368,7 +372,7 @@ impl HeadlessServer {
         }
     }
 
-    fn focus_target_for_surface(
+    pub(super) fn focus_target_for_surface(
         &self,
         target: crate::ui::TabSurfaceTarget,
     ) -> Option<ShellFocusTarget> {
@@ -390,6 +394,24 @@ impl HeadlessServer {
 
     pub(super) fn shell_focus_target(&self, client_id: u64) -> Option<ShellFocusTarget> {
         self.focus_target_for_surface(self.shell_target_for_client(client_id)?)
+    }
+
+    pub(super) fn wake_shell_client_target(&self, client_id: u64) {
+        if let Some(target) = self.shell_focus_target(client_id) {
+            self.app
+                .wake_pane_on_focus(target.workspace_index, target.pane_id);
+        }
+    }
+
+    fn wake_shell_focus_transition(
+        &self,
+        before: Option<&ShellFocusTarget>,
+        after: Option<&ShellFocusTarget>,
+    ) {
+        if let Some(target) = after.filter(|target| before != Some(*target)) {
+            self.app
+                .wake_pane_on_focus(target.workspace_index, target.pane_id);
+        }
     }
 
     pub(super) fn focused_shell_tabs(&self) -> HashSet<String> {
@@ -432,6 +454,7 @@ impl HeadlessServer {
         let mut gained = HashMap::<String, ShellFocusTarget>::new();
         for (client_id, before) in focus_before {
             let after = self.shell_focus_target(client_id);
+            self.wake_shell_focus_transition(before.as_ref(), after.as_ref());
             let (lost_target, gained_target) = classify_shell_focus_transition(
                 before.as_ref(),
                 after.as_ref(),
@@ -482,6 +505,7 @@ impl HeadlessServer {
         focused_tabs_before: &HashSet<String>,
         focused_tabs_after: &HashSet<String>,
     ) {
+        self.wake_shell_focus_transition(before, after);
         let (lost, gained) =
             classify_shell_focus_transition(before, after, focused_tabs_before, focused_tabs_after);
         if let Some(target) = lost {

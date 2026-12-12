@@ -17,6 +17,14 @@ use crate::layout::PaneId;
 pub struct TerminalRuntime(crate::pane::PaneRuntime);
 
 impl TerminalRuntime {
+    pub(crate) fn input_drained(&self) -> bool {
+        self.0.input_drained()
+    }
+
+    pub(crate) fn sleep_control(&self) -> &crate::pane::sleep::PaneSleep {
+        &self.0.sleep
+    }
+
     pub fn shutdown(self) {
         self.0.shutdown();
     }

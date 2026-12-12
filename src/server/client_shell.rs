@@ -25,15 +25,20 @@ pub(super) fn snapshot_with_completions(
     protocol::endpoint::EndpointAgentCompletions,
 ) {
     let snapshot = app.session_metadata_snapshot();
-    let completions = protocol::endpoint::EndpointAgentCompletions {
+    let mut completions = protocol::endpoint::EndpointAgentCompletions {
         boot_id: boot_id.to_owned(),
         revision,
-        completions: snapshot
-            .agents
-            .iter()
-            .filter_map(|agent| agent.completion_seq.map(|seq| (agent.pane_id.clone(), seq)))
-            .collect(),
+        completions: Default::default(),
+        sleeping_panes: Default::default(),
     };
+    for agent in &snapshot.agents {
+        if let Some(seq) = agent.completion_seq {
+            completions.completions.insert(agent.pane_id.clone(), seq);
+        }
+        if agent.sleeping {
+            completions.sleeping_panes.insert(agent.pane_id.clone());
+        }
+    }
     let focused_workspace_id = location
         .and_then(|location| location.focused_workspace_id.clone())
         .or_else(|| snapshot.focused_workspace_id.clone());

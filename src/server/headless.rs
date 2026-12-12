@@ -1379,12 +1379,37 @@ impl HeadlessServer {
         Some(terminal_id)
     }
 
+    fn wake_terminal_client_target(
+        &mut self,
+        client_id: u64,
+        terminal_id: &crate::terminal::TerminalId,
+    ) -> bool {
+        if let Some(runtime) = self.app.terminal_runtimes.get(terminal_id) {
+            if let Err(err) = runtime.sleep_control().wake() {
+                self.send_to_client(
+                    client_id,
+                    ServerMessage::ServerShutdown {
+                        reason: Some(format!("failed to wake terminal for attachment: {err}")),
+                    },
+                );
+                self.remove_client_and_resize_if_needed(client_id);
+                return false;
+            }
+        }
+        true
+    }
+
     fn observe_terminal_client(&mut self, client_id: u64, target: String) -> bool {
         let Some(terminal_id) = self.resolve_terminal_session_target(client_id, &target, "observe")
         else {
             return false;
         };
 
+        if let Some(id) = self.terminal_id_by_string(&terminal_id) {
+            if !self.wake_terminal_client_target(client_id, &id) {
+                return false;
+            }
+        }
         let stamp = self.allocate_activity_stamp();
         let Some(client) = self.clients.get_mut(&client_id) else {
             return false;
@@ -1886,6 +1911,9 @@ impl HeadlessServer {
             }
         }
 
+        if !self.wake_terminal_client_target(client_id, &real_terminal_id) {
+            return false;
+        }
         let stamp = self.allocate_activity_stamp();
         let Some(client) = self.clients.get_mut(&client_id) else {
             return false;
@@ -2020,6 +2048,17 @@ impl HeadlessServer {
                                 .find_tab_index_for_pane(runtime_pane_id)?;
                             Some((workspace_index, tab_index, runtime_pane_id))
                         });
+                if surface_active {
+                    if let Some((ws_idx, _, pane_id)) = resolved_initial_pane {
+                        self.app.wake_pane_on_focus(ws_idx, pane_id);
+                    } else if let Some(target) = self
+                        .default_shell_target()
+                        .and_then(|target| self.focus_target_for_surface(target))
+                    {
+                        self.app
+                            .wake_pane_on_focus(target.workspace_index, target.pane_id);
+                    }
+                }
                 let (resolved_cols, resolved_rows) =
                     match (resolved_initial_pane, connect_scope.initial_pane_size) {
                         (Some((ws_idx, tab_idx, runtime_pane_id)), Some(wanted)) => {
@@ -2493,6 +2532,7 @@ impl HeadlessServer {
                     client.outer_terminal_focus = Some(focused);
                 }
                 if focused {
+                    self.wake_shell_client_target(client_id);
                     self.promote_client_to_foreground(client_id);
                     self.claim_shell_tab_geometry(client_id, false);
                     if !another_focused_viewer {

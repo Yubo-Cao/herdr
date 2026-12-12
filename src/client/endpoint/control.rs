@@ -88,6 +88,7 @@ mod tests {
         let projection = crate::protocol::endpoint::EndpointAgentCompletions {
             boot_id: "boot".into(),
             revision: 3,
+            sleeping_panes: ["pane".into()].into_iter().collect(),
             completions: [("pane".into(), 7)].into_iter().collect(),
         };
         let crate::protocol::ServerMessage::EndpointControl { kind, data } =
@@ -101,6 +102,13 @@ mod tests {
             panic!("expected completion projection");
         };
         assert_eq!(decoded, projection);
+        let old = r#"{"boot_id":"boot","revision":2,"completions":{"pane":7}}"#;
+        let EndpointControlMessage::AgentCompletions(old) =
+            decode_endpoint_control(&kind, old).unwrap()
+        else {
+            panic!("expected legacy completion projection");
+        };
+        assert!(old.sleeping_panes.is_empty());
         assert!(matches!(
             decode_endpoint_control(&kind, "invalid").unwrap(),
             EndpointControlMessage::Ignored

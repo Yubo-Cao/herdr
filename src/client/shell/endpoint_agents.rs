@@ -23,10 +23,14 @@ pub(super) fn render_collapsed(
             rect.width,
             &format!(
                 "{initial}{}",
-                status_icon(row.agent.status, config.status_indicators)
+                pane_status_icon(
+                    row.agent.sleeping,
+                    row.agent.status,
+                    config.status_indicators
+                )
             ),
             Style::default()
-                .fg(if row.stale {
+                .fg(if row.stale || row.agent.sleeping {
                     config.palette.overlay0
                 } else {
                     status_color(row.agent.status, &config.palette)
@@ -147,6 +151,7 @@ fn agent_rows(
                             &agent.pane_id,
                             config,
                             Some(&endpoint.label),
+                            endpoint.agent_presentation.sleeping(&agent.pane_id),
                         )
                     })
                     .map(|agent| ((endpoint.endpoint_id.clone(), agent.pane_id.clone()), agent))

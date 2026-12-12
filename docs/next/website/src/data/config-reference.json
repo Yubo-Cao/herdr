@@ -67,6 +67,36 @@
       ]
     },
     {
+      "id": "pane-sleep",
+      "title": "Pane sleep",
+      "keys": [
+        {
+          "key": "pane_sleep.enabled",
+          "type": "boolean",
+          "default": "true",
+          "description": "Automatically suspend idle Linux agent panes when the pane process tree has been quiet for the full sleep interval."
+        },
+        {
+          "key": "pane_sleep.sleep_after",
+          "type": "integer",
+          "default": "900",
+          "description": "Seconds of continuous waiting for user input and unchanged process CPU counters before an agent pane can sleep. The minimum interval is one second."
+        },
+        {
+          "key": "pane_sleep.exclude_agents",
+          "type": "array of strings",
+          "default": "[]",
+          "description": "Detected agent names to exclude from automatic sleep."
+        },
+        {
+          "key": "pane_sleep.pageout",
+          "type": "boolean",
+          "default": "false",
+          "description": "Ask Linux to page out eligible memory after a pane sleeps. The kernel can decline this request when the server lacks permission."
+        }
+      ]
+    },
+    {
       "id": "theme",
       "title": "Theme",
       "keys": [

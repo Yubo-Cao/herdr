@@ -14,6 +14,7 @@ pub(super) struct AgentRow {
     pub(super) pane_id: String,
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
+    pub(super) sleeping: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
@@ -55,6 +56,7 @@ pub(super) fn render_agent_panel(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
+    presentation: Option<&endpoint_agent_state::EndpointAgentPresentation>,
     hits: &mut ShellHitMap,
 ) {
     if !render_agent_panel_header(
@@ -67,7 +69,13 @@ pub(super) fn render_agent_panel(
         return;
     }
 
-    let rows = agent_rows(snapshot, config, None);
+    let rows: Vec<_> = ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
+        .into_iter()
+        .filter_map(|pane_id| {
+            let sleeping = presentation.is_some_and(|state| state.sleeping(&pane_id));
+            agent_row(snapshot, &pane_id, config, None, sleeping)
+        })
+        .collect();
     render_agent_list(
         buffer,
         area,
@@ -234,22 +242,12 @@ pub(super) fn render_agent_list<T>(
     }
 }
 
-pub(super) fn agent_rows(
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
-    machine: Option<&str>,
-) -> Vec<AgentRow> {
-    ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
-        .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine))
-        .collect()
-}
-
 pub(super) fn agent_row(
     snapshot: &ClientShellSnapshot,
     pane_id: &str,
     config: &ClientShellConfig,
     machine: Option<&str>,
+    sleeping: bool,
 ) -> Option<AgentRow> {
     let agent = snapshot
         .agents
@@ -308,12 +306,13 @@ pub(super) fn agent_row(
             canonical_agent,
             tokens: &tokens,
         },
-        state_text,
+        if sleeping { "sleeping" } else { state_text },
     );
     Some(AgentRow {
         pane_id: agent.pane_id.clone(),
         status: agent.agent_status,
         focused: agent.focused,
+        sleeping,
         rows,
     })
 }
@@ -342,8 +341,12 @@ pub(super) fn render_agent_row(
     let status_style = Style::default().fg(status_color(row.status, palette));
     let secondary = Style::default().fg(palette.overlay0);
     let icon = (
-        status_icon(row.status, config.status_indicators),
-        Style::default().fg(status_color(row.status, palette)),
+        pane_status_icon(row.sleeping, row.status, config.status_indicators),
+        if row.sleeping {
+            secondary
+        } else {
+            status_style
+        },
     );
     let rows = if row.rows.is_empty() {
         vec![vec![crate::ui::ResolvedToken {

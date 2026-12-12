@@ -93,6 +93,22 @@ new_cwd = "follow"
 
 `new_cwd = "follow"` 保持默认行为，并继承来源窗格或工作区。没有来源工作区时，Herdr 从 `$HOME` 启动。使用 `"home"` 可始终从 `$HOME` 启动，使用 `"current"` 可采用 Herdr 的进程目录，也可以指定 `"~/Projects"` 这样的固定路径。CLI 或 socket API 显式提供的 `--cwd` 值仍然优先。
 
+## Linux 上的空闲智能体窗格
+
+Herdr 检测到智能体正在等待输入，并且在设定时间内整个进程树的 CPU 计数都没有变化时，会让窗格休眠。即使子进程属于其他进程组，它的活动也会重新开始计时。定期使用 CPU 的智能体可能始终保持运行。默认配置如下。
+
+```toml
+[pane_sleep]
+enabled = true
+sleep_after = 900
+exclude_agents = []
+pageout = false
+```
+
+设置 `enabled = false` 可关闭服务器的自动休眠。使用 `exclude_agents = ["claude"]` 可按检测到的标签排除智能体。休眠时，侧边栏会显示小写 `z`。输入、聚焦或连接窗格都会唤醒进程。Herdr 也会在热交接和关闭服务器前唤醒进程。
+
+暂停的进程保留地址空间。在内存紧张时，内核可以回收长期未访问的页。设置 `pageout = true` 还会请求 Linux 在暂停后回收私有页。对其他进程发出此请求通常需要 `CAP_SYS_NICE`。RSS 的实际变化取决于工作负载、交换空间和内存压力。
+
 ## Worktree
 
 设置 Herdr 从侧边栏创建 Git worktree 检出时使用的根目录：

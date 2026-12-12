@@ -44,11 +44,12 @@ pub(in crate::client::shell) fn collapsed_sidebar_sections(
     )
 }
 
-pub(crate) fn render_collapsed_sidebar(
+pub(in crate::client::shell) fn render_collapsed_sidebar(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    presentation: Option<&endpoint_agent_state::EndpointAgentPresentation>,
     selected_workspace_id: Option<&str>,
     hits: &mut ShellHitMap,
 ) {
@@ -165,7 +166,11 @@ pub(crate) fn render_collapsed_sidebar(
             rect.x.saturating_add(2),
             rect.y,
             rect.width.saturating_sub(2),
-            status_icon(agent.agent_status, config.status_indicators),
+            pane_status_icon(
+                presentation.is_some_and(|state| state.sleeping(&pane_id)),
+                agent.agent_status,
+                config.status_indicators,
+            ),
             Style::default().fg(status_color(agent.agent_status, palette)),
         );
         hits.agents.push((rect, pane_id));
@@ -436,6 +441,7 @@ pub(crate) fn render_sidebar(
         snapshot,
         config,
         state.agent_scroll,
+        state.endpoints.first().map(|ep| &ep.agent_presentation),
         hits,
     );
 

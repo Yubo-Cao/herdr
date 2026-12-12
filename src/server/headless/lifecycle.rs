@@ -27,6 +27,9 @@ impl HeadlessServer {
         params: crate::api::schema::ServerLiveHandoffParams,
     ) -> io::Result<()> {
         info!("starting live handoff");
+        // The event loop owns freeze authority. No observation can commit
+        // another STOP during this synchronous transaction.
+        self.app.wake_all_panes()?;
         let import_exe = params.import_exe.as_deref().map(std::path::PathBuf::from);
         let socket_path = crate::server::handoff::handoff_socket_path();
         let token = format!(
@@ -321,6 +324,9 @@ impl HeadlessServer {
         };
         info!(%reason, "server shutdown initiated");
         self.shutting_down = true;
+        if let Err(err) = self.app.wake_all_panes() {
+            warn!(%err, "could not resume every pane during server shutdown");
+        }
 
         // Clear client-local host graphics, then send ServerShutdown to all connected clients.
         let shutdown_msg = ServerMessage::ServerShutdown {

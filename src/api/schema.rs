@@ -153,6 +153,9 @@ operations::define_operations! {
     PluginPaneOpen(PluginPaneOpenParams) => "plugin.pane.open", true, false;
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
+    PaneSleep(PaneTarget) => "pane.sleep", true, true;
+    PaneWake(PaneTarget) => "pane.wake", true, true;
+    PaneSetAutoSleep(PaneSetAutoSleepParams) => "pane.set_auto_sleep", true, true;
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ mod creation;
 mod custom_commands;
 mod git_refresh;
 mod ids;
+mod pane_sleep;
 mod popup;
 mod runtime;
 mod session;
@@ -138,6 +139,7 @@ pub struct App {
     pub(crate) update_version_check_enabled: bool,
     pub(crate) update_manifest_check_enabled: bool,
     pub(crate) loaded_host_cursor: crate::config::HostCursorModeConfig,
+    pane_sleep_config: crate::config::PaneSleepConfig,
     pub(crate) agent_metadata_deadline: Option<Instant>,
     pub(crate) pending_agent_resume_deadline: Option<Instant>,
     pub(crate) pending_host_appearance_deadline: Option<Instant>,
@@ -655,6 +657,7 @@ impl App {
             update_version_check_enabled: config.update.version_check,
             update_manifest_check_enabled: config.update.manifest_check,
             loaded_host_cursor: config.ui.host_cursor,
+            pane_sleep_config: config.pane_sleep.clone(),
             agent_metadata_deadline: None,
             pending_agent_resume_deadline: None,
             pending_host_appearance_deadline: None,
@@ -693,6 +696,7 @@ impl App {
             client_shell_keybindings_profile,
             endpoint_commands,
         };
+        app.sync_pane_sleep_policies();
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_window_title(&config.ui.window_title);
         app.refresh_restored_workspace_git_metadata();
@@ -777,6 +781,7 @@ impl App {
     #[cfg(unix)]
     pub fn assume_handoff_ownership(&mut self) {
         self.terminal_runtimes.assume_handoff_ownership();
+        self.sync_pane_sleep_policies();
     }
 
     pub(crate) fn ensure_default_workspace(&mut self) -> bool {
@@ -981,6 +986,11 @@ impl App {
             } else {
                 self.state.headless_size = config.headless_size();
             }
+        }
+
+        if !invalid_section("pane_sleep") && self.pane_sleep_config != config.pane_sleep {
+            self.pane_sleep_config = config.pane_sleep.clone();
+            self.sync_pane_sleep_policies();
         }
 
         if !invalid_section("resources") {

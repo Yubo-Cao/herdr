@@ -511,6 +511,12 @@ crate::cli::projection::cli_params! {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneSetAutoSleepParams {
+    pub pane_id: String,
+    pub enabled: bool,
+}
+
 /// What a memory limit did to a pane's process tree.
 ///
 /// A killed tree leaves no exit status and no output, so this is how a client
@@ -563,6 +569,12 @@ pub struct PaneInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll: Option<PaneScrollInfo>,
     pub revision: u64,
+    /// Whether Herdr has suspended this pane's process tree.
+    #[serde(default)]
+    pub sleeping: bool,
+    /// Whether automatic sleep is enabled for this pane, subject to server policy.
+    #[serde(default = "super::common::default_true")]
+    pub auto_sleep: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

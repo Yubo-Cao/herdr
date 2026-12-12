@@ -30,6 +30,19 @@ enum RuntimeExitAction {
 impl App {
     pub(crate) fn handle_internal_event_with_render_impact(&mut self, ev: AppEvent) -> bool {
         match ev {
+            AppEvent::PaneCpuSampled {
+                pane_id,
+                ticket,
+                observation,
+            } => {
+                if let Some(runtime) = self.pane_sleep_runtime(pane_id) {
+                    runtime
+                        .sleep_control()
+                        .observed(ticket, observation, || runtime.input_drained());
+                }
+                self.sync_pane_sleep_projection(pane_id)
+            }
+            AppEvent::PaneSleepChanged { pane_id } => self.sync_pane_sleep_projection(pane_id),
             AppEvent::GitStatusRefreshed {
                 results,
                 cache_updates,
@@ -691,6 +704,12 @@ impl App {
     }
 
     pub(crate) fn emit_pane_state_update(&mut self, update: &crate::app::actions::PaneStateUpdate) {
+        if update.previous_agent_label != update.agent_label
+            || update.previous_state != update.state
+            || update.agent_released
+        {
+            self.sync_pane_sleep_policy(update.pane_id);
+        }
         let Some(pane_id) = self.public_pane_id(update.ws_idx, update.pane_id) else {
             return;
         };
@@ -905,11 +924,23 @@ impl App {
                     crate::ghostty::FocusEvent::Gained
                 }
             });
+            self.wake_pane_on_focus(ws_idx, pane_id);
             self.send_pane_focus_event(ws_idx, pane_id, event);
             self.emit_focus_api_events(ws_idx, pane_id);
         }
 
         self.last_focus = current_focus;
+    }
+
+    pub(crate) fn wake_pane_on_focus(&self, ws_idx: usize, pane_id: crate::layout::PaneId) {
+        if let Some(runtime) =
+            self.state
+                .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
+        {
+            if let Err(err) = runtime.sleep_control().wake() {
+                tracing::warn!(?pane_id, %err, "failed to wake focused pane");
+            }
+        }
     }
 
     pub(crate) fn send_pane_focus_event(
@@ -1198,6 +1229,19 @@ impl App {
             Method::PaneCurrent(params) => return self.handle_pane_current(request.id, params),
             Method::PaneGet(target) => return self.handle_pane_get(request.id, target),
             Method::PaneFocus(target) => return self.handle_pane_focus(request.id, target),
+            Method::PaneSleep(target) => {
+                return self.handle_pane_sleep_control(request.id, target.pane_id, App::sleep_pane)
+            }
+            Method::PaneWake(target) => {
+                return self.handle_pane_sleep_control(request.id, target.pane_id, App::wake_pane)
+            }
+            Method::PaneSetAutoSleep(params) => {
+                return self.handle_pane_sleep_control(
+                    request.id,
+                    params.pane_id,
+                    |app, pane_id| app.set_pane_auto_sleep(pane_id, params.enabled),
+                )
+            }
             Method::PaneInputSet(params) => return self.handle_pane_input_set(request.id, params),
             Method::PaneLinkResolve(params) => {
                 return self.handle_pane_link_resolve(request.id, params);

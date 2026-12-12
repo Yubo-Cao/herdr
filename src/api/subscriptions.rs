@@ -712,6 +712,8 @@ mod tests {
             terminal_title_stripped: None,
             display_agent: None,
             agent_status: AgentStatus::Unknown,
+            sleeping: false,
+            auto_sleep: true,
             memory_incident: None,
             state_labels: HashMap::new(),
             tokens: HashMap::new(),

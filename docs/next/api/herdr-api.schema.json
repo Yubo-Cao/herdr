@@ -951,6 +951,11 @@
             "agent_status": {
               "$ref": "#/schemas/event/$defs/AgentStatus"
             },
+            "auto_sleep": {
+              "default": true,
+              "description": "Whether automatic sleep is enabled for this pane, subject to server policy.",
+              "type": "boolean"
+            },
             "cwd": {
               "type": [
                 "string",
@@ -1012,6 +1017,11 @@
                   "type": "null"
                 }
               ]
+            },
+            "sleeping": {
+              "default": false,
+              "description": "Whether Herdr has suspended this pane's process tree.",
+              "type": "boolean"
             },
             "state_labels": {
               "additionalProperties": {
@@ -3556,6 +3566,21 @@
           "required": [
             "pane_id",
             "text"
+          ],
+          "type": "object"
+        },
+        "PaneSetAutoSleepParams": {
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "enabled"
           ],
           "type": "object"
         },
@@ -6767,6 +6792,54 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.sleep",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.wake",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.set_auto_sleep",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneSetAutoSleepParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -7016,6 +7089,11 @@
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
             },
+            "auto_sleep": {
+              "default": true,
+              "description": "Whether automatic sleep is enabled for this pane, subject to server policy.",
+              "type": "boolean"
+            },
             "completion_seq": {
               "description": "The current idle transition completed work, independently of who has viewed it.",
               "format": "uint64",
@@ -7067,6 +7145,11 @@
               "type": "integer"
             },
             "screen_detection_skipped": {
+              "type": "boolean"
+            },
+            "sleeping": {
+              "default": false,
+              "description": "Whether Herdr has suspended this pane's process tree.",
               "type": "boolean"
             },
             "state_change_seq": {
@@ -8514,6 +8597,11 @@
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
             },
+            "auto_sleep": {
+              "default": true,
+              "description": "Whether automatic sleep is enabled for this pane, subject to server policy.",
+              "type": "boolean"
+            },
             "cwd": {
               "type": [
                 "string",
@@ -8575,6 +8663,11 @@
                   "type": "null"
                 }
               ]
+            },
+            "sleeping": {
+              "default": false,
+              "description": "Whether Herdr has suspended this pane's process tree.",
+              "type": "boolean"
             },
             "state_labels": {
               "additionalProperties": {

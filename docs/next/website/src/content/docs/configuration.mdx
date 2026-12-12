@@ -93,6 +93,22 @@ new_cwd = "follow"
 
 `new_cwd = "follow"` keeps the default behavior and inherits the source pane or workspace. When there is no source workspace, Herdr starts in `$HOME`. Use `"home"` to always start in `$HOME`, `"current"` to use Herdr's process directory, or a fixed path such as `"~/Projects"`. Explicit `--cwd` values from the CLI or socket API still take precedence.
 
+## Idle agent panes on Linux
+
+An agent pane can sleep after Herdr detects that it is waiting for input and observes unchanged CPU counters across its process tree for the entire interval. Background activity, even in a child with its own process group, restarts the interval. Agents with periodic CPU activity can stay awake indefinitely. These are the defaults.
+
+```toml
+[pane_sleep]
+enabled = true
+sleep_after = 900
+exclude_agents = []
+pageout = false
+```
+
+Set `enabled = false` to disable automatic sleep for the server, or use `exclude_agents = ["claude"]` to exclude an agent by its detected label. A sleeping agent shows a small `z` in the sidebar. Input, focus, or attachment resumes the processes. Herdr also resumes them before live handoff and during shutdown.
+
+Stopped processes retain their address spaces. Their pages can age and be reclaimed under memory pressure. On kernels that permit it, `pageout = true` also asks Linux to reclaim private pages after stopping the tree. Remote pageout generally requires `CAP_SYS_NICE`. RSS savings depend on the workload, swap, and memory pressure.
+
 ## Worktrees
 
 Set the root directory Herdr uses for Git worktree checkouts created from the sidebar:

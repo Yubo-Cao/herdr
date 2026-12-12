@@ -64,6 +64,7 @@ impl HeadlessServer {
         }
 
         if active {
+            self.wake_shell_client_target(client_id);
             self.promote_client_to_foreground(client_id);
             // Do not emit/cache a title during a frozen target activation. A committed client
             // explicitly requests the bounded replay after its coherent frame is visible.
