@@ -215,6 +215,18 @@ impl PaneResourceController {
         }
     }
 
+    /// Synchronize resource limits when a program self-reports its agent
+    /// identity (for example via OSC 7501), avoiding redundant cgroup writes
+    /// while the same agent keeps reporting status updates.
+    pub(crate) fn observe_reported_agent(&self, agent: Option<Agent>) {
+        if let Ok(state) = self.state.lock() {
+            if state.agent == agent {
+                return;
+            }
+        }
+        self.observe_agent_process(agent);
+    }
+
     pub(crate) fn refresh(&self) {
         let agent = self.state.lock().ok().and_then(|state| state.agent);
         self.observe_agent_process(agent);
@@ -549,5 +561,30 @@ mod tests {
             &mut last_sample,
             start + RSS_WATCHDOG_INTERVAL
         ));
+    }
+
+    #[test]
+    fn reported_agent_sync_tracks_transitions_without_reapplying_same_agent() {
+        let controller =
+            PaneResourceController::new(PaneId::from_raw(1), Arc::new(AtomicU32::new(0)), None);
+        controller.observe_reported_agent(Some(Agent::Claude));
+        {
+            let mut state = controller.state.lock().unwrap();
+            assert_eq!(state.agent, Some(Agent::Claude));
+            state.warned_high = true;
+        }
+        // Repeating the same agent keeps warning hysteresis intact.
+        controller.observe_reported_agent(Some(Agent::Claude));
+        assert!(controller.state.lock().unwrap().warned_high);
+
+        // Switching to a different agent or clearing updates controller state.
+        controller.observe_reported_agent(Some(Agent::Codex));
+        {
+            let state = controller.state.lock().unwrap();
+            assert_eq!(state.agent, Some(Agent::Codex));
+            assert!(!state.warned_high);
+        }
+        controller.observe_reported_agent(None);
+        assert_eq!(controller.state.lock().unwrap().agent, None);
     }
 }
